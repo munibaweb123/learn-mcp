@@ -1,0 +1,7 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-01",
+  "main": "src/index.ts",
+  // Newest date the bundled workerd (1.20261207.1) supports; Node.js compatibility is on by default.
+  "compatibility_date": "2026-12-07"
+}
