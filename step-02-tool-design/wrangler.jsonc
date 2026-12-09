@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "learn-mcp-step-02",
+  "main": "src/index.ts",
+  // Created on this UTC date; Node.js compatibility is on by default.
+  "compatibility_date": "2026-12-09",
+  // Notes live in Workers KV, because every copy of the Worker serves requests
+  // and must see the same notes. This namespace belongs to step 02 only.
+  "kv_namespaces": [{ "binding": "NOTES", "id": "cb58e3dae5aa42e6ae7fc6e0504707d0" }]
+}
