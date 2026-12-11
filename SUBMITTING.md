@@ -90,7 +90,7 @@ Tags are final: never move or delete a tag you have pushed, because the grader m
 
 ## 7. Keep secrets out of git
 
-- Store secrets with `wrangler secret put`, and keep local values in `.dev.vars`. The repo's `.gitignore` already keeps `.dev.vars`, `node_modules/` and `.wrangler/` out of git, so don't remove those lines.
+- Store secrets with `cf workers secrets update`, and keep local values in `.dev.vars`. The repo's `.gitignore` already keeps `.dev.vars`, `node_modules/`, `.cloudflare/` and `.wrangler/` out of git, so don't remove those lines.
 - Never commit `.dev.vars`, API keys, database connection strings or tokens. Commit a `.dev.vars.example` with placeholder values instead.
 - If you commit a secret by accident, **rotate it right away** (create a new key or password). Deleting the commit isn't enough, because your fork is public.
 
@@ -144,6 +144,8 @@ Each step is graded out of 10. A step passes at 7, and the grader reviews the co
 **Exam preparation (steps 22 to 24)** is graded pass or fail, not out of 10, and is not part of the hackathon judging. A step passes when every item in its submission checklist is in its folder, done honestly: the work marked "without AI" written by you, every score matching its screenshot or scorer output, and the step 22 scorer's tests passing. Meeting the readiness gate is not required to pass step 24; an honest plan to meet it is. A step fails if you copy a question from the book's sample exam or from the mocks into a file you wrote (your `work/` files or `NOTES.md`) or into an AI chat, or if a score is invented. The mock files that come with the bootcamp in `step-24-timed-practice/` don't count. These steps don't change how steps 1 to 21 are graded, and the practice questions at the end of every step are not graded at all.
 
 **Capstone (step 21)** is graded out of 20: the 10 points above, plus up to 10 more: every Core row of the requirements table (3), extras that are justified and kept simple, with no technology added without a client need (2), the evaluation results (2), CLIENT.md with the client's acceptance tests (1), the architecture and handover notes (1) and the demo video (1). It passes at **14 of 20**, with at least 7 of the first 10. The automatic fails above apply to the capstone too, whatever its total: a cross-tenant leak, an unrotated committed secret, an unreachable server, copied code, or (if you built billing) a way for one company to get another's plan or be charged for another's usage. The capstone also needs its project defence, which is separate from the three-minute demo video: the demo shows the product to a client, and the defence explains the code to the grader. The capstone is complete only when `NOTES.md` also has the required-reading paragraph: after reading [Sell the work, not the software](https://agentfactory.panaversity.org/from-skills-to-income/sell-the-work-not-the-software/) and the three pages after it, which service you would sell first, to whom, and at what price per result. It earns no points, but a capstone without it is returned as incomplete.
+
+**The ranking.** Graded forks are listed, by grade out of 1000, in the **[Official All Pakistan FDE and AI-Native Startup Founders Ranking](RANKING.md)**, with the date each was graded. The detailed feedback from The AI Examination Board stays private to you.
 
 ## 10. Defend your project
 

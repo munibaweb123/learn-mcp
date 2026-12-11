@@ -66,7 +66,7 @@ This map lines up the bootcamp's 24 steps with the 24 objectives of Anthropic's 
 | --- | --- | --- | --- | --- | --- |
 | 7.1 Prompt Injection and Jailbreak Defense | Layered mitigations for agents that read untrusted content | Practised | 2, 15, 16, 19 | The injected-order-note test, untrusted text marked in results and escaped in widgets | |
 | 7.2 Deterministic Guardrails and Least Privilege | Enforcement the model can't talk its way around | Practised | 4, 6, 7, 12 to 16 | Row-level security, per-tool scopes, sealed elicitation confirmations, run-time authority re-checks | Claude Code hooks aren't used |
-| 7.3 API Key and Credential Handling | Keys server-side, environment separation, rotation | Practised | 0, 16, 17, 20 | `.dev.vars` and Wrangler secrets, a rotation note for every secret, test-mode Stripe keys, separate bootcamp accounts | Anthropic workspace and admin keys only in step 17 |
+| 7.3 API Key and Credential Handling | Keys server-side, environment separation, rotation | Practised | 0, 16, 17, 20 | `.dev.vars` and Worker secrets (`cf workers secrets`), a rotation note for every secret, test-mode Stripe keys, separate bootcamp accounts | Anthropic workspace and admin keys only in step 17 |
 
 ## Domain 8: Tools and MCP (10%)
 
@@ -80,7 +80,7 @@ This map lines up the bootcamp's 24 steps with the 24 objectives of Anthropic's 
 
 The map above shows where you *build* each objective. The exam also asks you to *recognise* it in someone else's scenario, fast, so the bootcamp adds two things:
 
-- **Practice questions in every step.** Each of steps 1 to 24 ends with ten questions in the CCDV-F 1.1 style, 240 in all, and each answer names its domain and objective. They lean on the domains each step builds (mostly 7 and 8, then 2, 4 and 6), so Domains 3 and 5 get fewer; steps 22 to 24 and the mocks make up for that.
+- **Practice questions in every step.** Each of steps 1 to 21 ends with fifteen questions in the CCDV-F 1.1 style and each of steps 22 to 24 with ten, 345 in all, and each answer names its domain and objective. They lean on the domains each step builds (mostly 7 and 8, then 2, 4 and 6), so Domains 3 and 5 get fewer; steps 22 to 24 and the mocks make up for that.
 - **Three exam-preparation steps.** [Step 22](../step-22-know-the-exam/) maps this table to your own fork, scores your practice answers by domain and objective with a tool you build, and sits the book's [PCDV-F Connector sample exam](https://agentfactory.panaversity.org/appendices/exams/developer-foundations/connector-sample-exam/). [Step 23](../step-23-revise-weak-domains/) revises your weak objectives with fault drills on your own server, Domain 3 drills in Claude Code, and one gap from the guide's "How to Prepare" list built. [Step 24](../step-24-timed-practice/) takes you to the sample exam's readiness gate and two fixed 70-question mocks in the Connector Exam's domain numbers.
 
 Together they prepare you for PCDV-F Exam 3, the Connector Exam. For CCDV-F itself, the *Not covered* rows above still need [Part II](https://github.com/panaversity/learn-self-improving-workers) or the later chapters of the book.
