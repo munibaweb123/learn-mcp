@@ -1,0 +1,162 @@
+/**
+ * Every D1 read and write about companies and memberships lives here.
+ *
+ * A membership is one row in `member` that links a user to an organization.
+ * The rest of the server asks this store instead of writing SQL itself, so the
+ * rules that keep companies apart have one home (see AGENTS.md,
+ * "Multi-tenancy").
+ *
+ * The `member` table has no unique constraint on (organizationId, userId), so
+ * a race could leave two rows for the same pair. Nothing here merges them:
+ * a caller that finds more than one must fail closed (see `mcp-auth.ts`).
+ */
+
+export type Membership = {
+  id: string;
+  organizationId: string;
+  role: string;
+};
+
+export type PersonalCompanyResult =
+  | { ok: true; organizationId: string }
+  | { ok: false; reason: "missing" | "ambiguous" | "unavailable" };
+
+const FIND_MEMBERSHIPS = `
+  SELECT "id", "organizationId", "role"
+  FROM "member"
+  WHERE "userId" = ? AND "organizationId" = ?
+  ORDER BY "createdAt" ASC, "id" ASC
+`;
+
+const LIST_MEMBERSHIPS = `
+  SELECT m."id" AS "id", m."organizationId" AS "organizationId", m."role" AS "role"
+  FROM "member" m
+  JOIN "organization" o ON o."id" = m."organizationId"
+  WHERE m."userId" = ?
+  ORDER BY m."createdAt" ASC, m."id" ASC
+`;
+
+const FIRST_ORGANIZATION = `
+  SELECT "organizationId"
+  FROM "member"
+  WHERE "userId" = ?
+  ORDER BY "createdAt" ASC, "id" ASC
+  LIMIT 1
+`;
+
+/**
+ * Both inserts are conditional, so a retry after a partial failure does nothing
+ * instead of creating a second company or membership. The organization slug is
+ * stable per user, and the partial unique index on personalOwnerId backs up the
+ * `NOT EXISTS` check.
+ */
+const INSERT_PERSONAL_ORGANIZATION = `
+  INSERT INTO "organization" ("id", "name", "slug", "createdAt", "isPersonal", "personalOwnerId")
+  SELECT ?, ?, ?, ?, 1, ?
+  WHERE NOT EXISTS (
+    SELECT 1 FROM "organization" WHERE "isPersonal" = 1 AND "personalOwnerId" = ?
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM "organization" WHERE "slug" = ?
+  )
+`;
+
+const INSERT_PERSONAL_MEMBERSHIP = `
+  INSERT INTO "member" ("id", "organizationId", "userId", "role", "createdAt")
+  SELECT ?, o."id", ?, 'admin', ?
+  FROM "organization" o
+  WHERE o."isPersonal" = 1 AND o."personalOwnerId" = ?
+  AND NOT EXISTS (
+    SELECT 1 FROM "member" m WHERE m."organizationId" = o."id" AND m."userId" = ?
+  )
+`;
+
+/** Reads back the end state, so success means both rows were really confirmed. */
+const READ_PERSONAL_STATE = `
+  SELECT
+    (SELECT COUNT(*) FROM "organization" WHERE "isPersonal" = 1 AND "personalOwnerId" = ?) AS "organizationCount",
+    (SELECT COUNT(*) FROM "member" m
+      JOIN "organization" o ON o."id" = m."organizationId"
+      WHERE o."isPersonal" = 1 AND o."personalOwnerId" = ? AND m."userId" = ?) AS "membershipCount",
+    (SELECT o."id" FROM "organization" o
+      WHERE o."isPersonal" = 1 AND o."personalOwnerId" = ? LIMIT 1) AS "organizationId"
+`;
+
+type PersonalStateRow = {
+  organizationCount: number;
+  membershipCount: number;
+  organizationId: string | null;
+};
+
+export type TenantStore = {
+  /** Every membership of one user, oldest first. */
+  listMemberships(userId: string): Promise<Membership[]>;
+  /** Every membership row for one user and company. More than one is a fault. */
+  findMemberships(userId: string, organizationId: string): Promise<Membership[]>;
+  /** The user's first company, or undefined when they have none. */
+  firstOrganizationId(userId: string): Promise<string | undefined>;
+  /**
+   * Creates the user's personal company and admin membership if they are
+   * missing, then reads both back. It reports success only when exactly one
+   * organization and exactly one membership exist, so an OAuth flow can refuse
+   * to issue a company claim it cannot back with a real membership.
+   */
+  ensurePersonalCompany(userId: string, userName: string): Promise<PersonalCompanyResult>;
+};
+
+export function createTenantStore(db: D1Database): TenantStore {
+  return {
+    async listMemberships(userId) {
+      const result = await db.prepare(LIST_MEMBERSHIPS).bind(userId).all<Membership>();
+      return result.results;
+    },
+
+    async findMemberships(userId, organizationId) {
+      const result = await db
+        .prepare(FIND_MEMBERSHIPS)
+        .bind(userId, organizationId)
+        .all<Membership>();
+      return result.results;
+    },
+
+    async firstOrganizationId(userId) {
+      const row = await db
+        .prepare(FIRST_ORGANIZATION)
+        .bind(userId)
+        .first<{ organizationId: string }>();
+      return row?.organizationId;
+    },
+
+    async ensurePersonalCompany(userId, userName) {
+      const now = new Date().toISOString();
+      const slug = `personal-${userId}`;
+      const name = `${userName.trim() || "Personal"} company`;
+
+      try {
+        await db.batch([
+          db
+            .prepare(INSERT_PERSONAL_ORGANIZATION)
+            .bind(crypto.randomUUID(), name, slug, now, userId, userId, slug),
+          db
+            .prepare(INSERT_PERSONAL_MEMBERSHIP)
+            .bind(crypto.randomUUID(), userId, now, userId, userId),
+        ]);
+      } catch (error) {
+        console.error("[tenants] could not create the personal company:", error);
+        return { ok: false, reason: "unavailable" };
+      }
+
+      const state = await db
+        .prepare(READ_PERSONAL_STATE)
+        .bind(userId, userId, userId, userId)
+        .first<PersonalStateRow>();
+
+      if (!state?.organizationId) return { ok: false, reason: "missing" };
+      if (state.organizationCount !== 1 || state.membershipCount !== 1) {
+        return { ok: false, reason: "ambiguous" };
+      }
+
+      return { ok: true, organizationId: state.organizationId };
+    },
+  };
+}
