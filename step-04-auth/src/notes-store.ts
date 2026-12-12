@@ -12,10 +12,15 @@ import { z } from "zod";
  * A note is stored under two keys, because KV cannot both look a note up by ID
  * and list notes newest first with one key layout:
  *
- *   note:<id>                       the record: id, title, text, createdAt
- *   note-index:<inverted time>:<id> an index entry whose metadata carries the
- *                                  title and createdAt, so listing never has to
- *                                  read a single record
+ *   org:<orgId>:user:<userId>:note:<id>
+ *     the record: id, title, text, createdAt
+ *   org:<orgId>:user:<userId>:note-index:<inverted time>:<id>
+ *     an index entry whose metadata carries the title and createdAt, so
+ *     listing never has to read a single record
+ *
+ * Every key starts with the verified organization and user, so a listing or a
+ * lookup can only reach the caller's own notes. The scope comes from the
+ * authenticated request, never from a tool argument.
  *
  * Note text is untrusted data. It is stored and returned as text, never
  * executed, and never treated as instructions to the server or the model.
@@ -71,7 +76,8 @@ export type NoteStoreErrorKind =
   | "create-failed"
   | "create-unlisted"
   | "delete-failed"
-  | "invalid-date";
+  | "invalid-date"
+  | "invalid-scope";
 
 export class NoteStoreError extends Error {
   readonly kind: NoteStoreErrorKind;
@@ -91,8 +97,68 @@ export class NoteStoreError extends Error {
   }
 }
 
-const NOTE_PREFIX = "note:";
-const INDEX_PREFIX = "note-index:";
+/** The verified caller. Both values come from the access token and membership. */
+export type NoteScope = {
+  orgId: string;
+  userId: string;
+};
+
+// IDs are opaque, but they become part of a KV key. Keep each segment to
+// characters that cannot change how the prefix is read, and fail closed rather
+// than build an ambiguous key from an unexpected value.
+const SAFE_SCOPE_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
+function assertScope(scope: NoteScope): void {
+  if (
+    typeof scope?.orgId !== "string" ||
+    typeof scope?.userId !== "string" ||
+    !SAFE_SCOPE_SEGMENT.test(scope.orgId) ||
+    !SAFE_SCOPE_SEGMENT.test(scope.userId)
+  ) {
+    throw new NoteStoreError(
+      "invalid-scope",
+      "A verified company and user are required to access notes.",
+    );
+  }
+}
+
+function scopePrefix(scope: NoteScope): string {
+  assertScope(scope);
+  return `org:${scope.orgId}:user:${scope.userId}:`;
+}
+
+function notePrefix(scope: NoteScope): string {
+  return `${scopePrefix(scope)}note:`;
+}
+
+function indexPrefix(scope: NoteScope): string {
+  return `${scopePrefix(scope)}note-index:`;
+}
+
+const CURSOR_VERSION = "v1";
+
+/**
+ * KV cursors are opaque. Tag the cursor with the scope that received it, so a
+ * cursor cannot be reused by a different user. The scoped prefix is still the
+ * isolation boundary: the original cursor is only ever sent with that prefix.
+ */
+function encodeCursor(scope: NoteScope, cursor: string): string {
+  return `${CURSOR_VERSION}:${scope.orgId}:${scope.userId}:${cursor}`;
+}
+
+function decodeCursor(scope: NoteScope, cursor: string | undefined): string | undefined {
+  if (cursor === undefined) return undefined;
+
+  const prefix = `${CURSOR_VERSION}:${scope.orgId}:${scope.userId}:`;
+  if (!cursor.startsWith(prefix) || cursor.length === prefix.length) {
+    throw new NoteStoreError(
+      "list-failed",
+      "That cursor is not valid for this user. Call list_notes again without a cursor.",
+    );
+  }
+
+  return cursor.slice(prefix.length);
+}
 
 /**
  * KV lists keys in ascending lexicographic order and has no `reverse` option,
@@ -113,12 +179,12 @@ function invertedTime(createdAt: string): string {
   return String(MAX_TIMESTAMP - ms).padStart(13, "0");
 }
 
-function recordKey(id: string): string {
-  return `${NOTE_PREFIX}${id}`;
+function recordKey(scope: NoteScope, id: string): string {
+  return `${notePrefix(scope)}${id}`;
 }
 
-function indexKey(createdAt: string, id: string): string {
-  return `${INDEX_PREFIX}${invertedTime(createdAt)}:${id}`;
+function indexKey(scope: NoteScope, createdAt: string, id: string): string {
+  return `${indexPrefix(scope)}${invertedTime(createdAt)}:${id}`;
 }
 
 /**
@@ -129,16 +195,19 @@ function indexKey(createdAt: string, id: string): string {
  * relative order falls back to the ID and carries no meaning.
  */
 export async function listNotes(
+  scope: NoteScope,
   options: { limit: number; cursor?: string },
   namespace: KVNamespace = env.NOTES,
 ): Promise<NotePage> {
+  assertScope(scope);
+  const cursor = decodeCursor(scope, options.cursor);
   let page: KVNamespaceListResult<unknown>;
 
   try {
     page = await namespace.list({
-      prefix: INDEX_PREFIX,
+      prefix: indexPrefix(scope),
       limit: options.limit,
-      cursor: options.cursor,
+      cursor,
     });
   } catch (error) {
     // This can be a cursor the store no longer accepts or a storage outage.
@@ -167,12 +236,14 @@ export async function listNotes(
 
   return {
     notes,
-    nextCursor: page.list_complete ? null : (page.cursor ?? null),
+    nextCursor:
+      page.list_complete || !page.cursor ? null : encodeCursor(scope, page.cursor),
     skipped,
   };
 }
 
 export async function getNote(
+  scope: NoteScope,
   id: string,
   namespace: KVNamespace = env.NOTES,
 ): Promise<NoteLookup> {
@@ -181,7 +252,7 @@ export async function getNote(
   try {
     // Read the text and parse it here, so invalid JSON is reported as a
     // damaged note rather than as a storage failure.
-    stored = await namespace.get(recordKey(id));
+    stored = await namespace.get(recordKey(scope, id));
   } catch (error) {
     throw new NoteStoreError("read-failed", "Could not read the note from storage.", {
       noteId: id,
@@ -205,16 +276,18 @@ export async function getNote(
 }
 
 export async function createNote(
+  scope: NoteScope,
   input: { title: string; text: string },
   namespace: KVNamespace = env.NOTES,
 ): Promise<Note> {
+  assertScope(scope);
   const id = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const note: Note = { id, title: input.title, text: input.text, createdAt };
 
   // Record first, index second: a listed note always has its text available.
   try {
-    await namespace.put(recordKey(id), JSON.stringify(note));
+    await namespace.put(recordKey(scope, id), JSON.stringify(note));
   } catch (error) {
     throw new NoteStoreError("create-failed", "Could not save the note.", {
       original: error,
@@ -222,7 +295,7 @@ export async function createNote(
   }
 
   try {
-    await namespace.put(indexKey(createdAt, id), "", {
+    await namespace.put(indexKey(scope, createdAt, id), "", {
       metadata: { title: note.title, createdAt },
     });
   } catch (indexError) {
@@ -230,7 +303,7 @@ export async function createNote(
     // rollback also fails, the note exists but is unlisted: say so, because the
     // caller can still read it with get_note using the returned ID.
     try {
-      await namespace.delete(recordKey(id));
+      await namespace.delete(recordKey(scope, id));
     } catch {
       throw new NoteStoreError(
         "create-unlisted",
@@ -254,10 +327,11 @@ export async function createNote(
  * the tool refuses to guess what to remove.
  */
 export async function deleteNote(
+  scope: NoteScope,
   id: string,
   namespace: KVNamespace = env.NOTES,
 ): Promise<NoteDeletion> {
-  const lookup = await getNote(id, namespace);
+  const lookup = await getNote(scope, id, namespace);
   if (lookup.status === "missing") return { status: "missing" };
   if (lookup.status === "unreadable") return { status: "unreadable" };
 
@@ -267,7 +341,7 @@ export async function deleteNote(
   // (and still readable by ID) rather than listed but unreadable. A retry then
   // finishes the job, because get_note still finds the record.
   try {
-    await namespace.delete(indexKey(note.createdAt, note.id));
+    await namespace.delete(indexKey(scope, note.createdAt, note.id));
   } catch (error) {
     throw new NoteStoreError(
       "delete-failed",
@@ -277,7 +351,7 @@ export async function deleteNote(
   }
 
   try {
-    await namespace.delete(recordKey(note.id));
+    await namespace.delete(recordKey(scope, note.id));
   } catch (error) {
     throw new NoteStoreError(
       "delete-failed",

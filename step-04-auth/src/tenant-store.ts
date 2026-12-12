@@ -17,6 +17,15 @@ export type Membership = {
   role: string;
 };
 
+/** The safe, public part of a member's profile that an admin may see. */
+export type OrganizationMember = {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
+  joinedAt: string;
+};
+
 export type PersonalCompanyResult =
   | { ok: true; organizationId: string }
   | { ok: false; reason: "missing" | "ambiguous" | "unavailable" };
@@ -33,6 +42,21 @@ const LIST_MEMBERSHIPS = `
   FROM "member" m
   JOIN "organization" o ON o."id" = m."organizationId"
   WHERE m."userId" = ?
+  ORDER BY m."createdAt" ASC, m."id" ASC
+`;
+
+// Only the public profile fields an admin needs. Never join `account`,
+// `session` or any OAuth table: those hold passwords and tokens.
+const LIST_ORGANIZATION_MEMBERS = `
+  SELECT
+    m."userId" AS "userId",
+    u."name" AS "name",
+    u."email" AS "email",
+    m."role" AS "role",
+    m."createdAt" AS "joinedAt"
+  FROM "member" m
+  JOIN "user" u ON u."id" = m."userId"
+  WHERE m."organizationId" = ?
   ORDER BY m."createdAt" ASC, m."id" ASC
 `;
 
@@ -91,6 +115,12 @@ type PersonalStateRow = {
 export type TenantStore = {
   /** Every membership of one user, oldest first. */
   listMemberships(userId: string): Promise<Membership[]>;
+  /**
+   * Everyone in one company, one entry per person. The company must come from
+   * verified authentication. If a person has duplicate membership rows, their
+   * roles are combined instead of returning the same person twice.
+   */
+  listOrganizationMembers(organizationId: string): Promise<OrganizationMember[]>;
   /** Every membership row for one user and company. More than one is a fault. */
   findMemberships(userId: string, organizationId: string): Promise<Membership[]>;
   /** The user's first company, or undefined when they have none. */
@@ -109,6 +139,50 @@ export function createTenantStore(db: D1Database): TenantStore {
     async listMemberships(userId) {
       const result = await db.prepare(LIST_MEMBERSHIPS).bind(userId).all<Membership>();
       return result.results;
+    },
+
+    async listOrganizationMembers(organizationId) {
+      const result = await db
+        .prepare(LIST_ORGANIZATION_MEMBERS)
+        .bind(organizationId)
+        .all<OrganizationMember>();
+
+      // `member` has no unique (organizationId, userId) constraint, so a race
+      // can leave two rows for one person. Return one entry per user, with every
+      // role that person really has, and the earliest join date. Never pick one
+      // row silently: that could hide an admin or a member role.
+      const byUser = new Map<
+        string,
+        { member: OrganizationMember; roles: Set<string> }
+      >();
+
+      for (const row of result.results) {
+        const roles = row.role
+          .split(",")
+          .map((role) => role.trim())
+          .filter(Boolean);
+        const existing = byUser.get(row.userId);
+
+        if (!existing) {
+          byUser.set(row.userId, { member: { ...row }, roles: new Set(roles) });
+          continue;
+        }
+
+        for (const role of roles) existing.roles.add(role);
+        if (row.joinedAt < existing.member.joinedAt) {
+          existing.member.joinedAt = row.joinedAt;
+        }
+      }
+
+      return [...byUser.values()]
+        .map(({ member, roles }) => ({
+          ...member,
+          role: [...roles].sort().join(","),
+        }))
+        .sort(
+          (a, b) =>
+            a.joinedAt.localeCompare(b.joinedAt) || a.userId.localeCompare(b.userId),
+        );
     },
 
     async findMemberships(userId, organizationId) {

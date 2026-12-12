@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import { createMcpHandler } from "agents/mcp/server";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { createAuth } from "./auth";
@@ -8,6 +9,7 @@ import {
   type ProtectMcp,
 } from "./mcp-auth";
 import { createServer } from "./server";
+import { createTenantStore } from "./tenant-store";
 
 /**
  * The MCP endpoint, served at POST /mcp.
@@ -32,6 +34,7 @@ const handler = createMcpHandler(
     createServer({
       onNotesChanged: () => handler.notify.resourcesChanged(),
       auth: ctx.authInfo,
+      tenants: createTenantStore(env.AUTH_DB),
     }),
   { route: "/mcp" },
 );

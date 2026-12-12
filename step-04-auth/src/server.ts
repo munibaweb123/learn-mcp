@@ -6,9 +6,11 @@ import {
   getNote,
   listNotes,
   NoteStoreError,
+  type NoteScope,
 } from "./notes-store";
 import { registerNotesResources } from "./resources";
 import { registerSummarizeNotesPrompt } from "./prompts";
+import type { OrganizationMember, TenantStore } from "./tenant-store";
 
 /**
  * Builds one MCP server with this step's tools.
@@ -32,12 +34,75 @@ const summarySchema = z.object({
   createdAt: z.string(),
 });
 
+/** Only public profile fields: no account, session or OAuth data. */
+const companyMemberSchema = z.object({
+  userId: z.string(),
+  name: z.string(),
+  email: z.string(),
+  role: z.string(),
+  joinedAt: z.string(),
+});
+
 /** One consistent shape for every recoverable tool error. */
 function toolError(text: string) {
   return {
     isError: true as const,
     content: [{ type: "text" as const, text }],
   };
+}
+
+/**
+ * The verified caller, reduced to the two values that scope a note.
+ *
+ * Both come from `protectMcpRequest`, which read them from the checked access
+ * token and re-checked the membership in D1. They are never read from tool
+ * arguments. A missing value returns undefined so every caller can fail closed
+ * before it touches KV.
+ */
+export function noteScopeFromAuth(auth: AuthInfo | undefined): NoteScope | undefined {
+  const extra = auth?.extra;
+  const orgId = typeof extra?.orgId === "string" ? extra.orgId : undefined;
+  const userId = typeof extra?.userId === "string" ? extra.userId : undefined;
+
+  return orgId && userId ? { orgId, userId } : undefined;
+}
+
+/**
+ * `parseRoles` normalizes roles into a comma-separated string such as
+ * "admin,member". Match whole entries, never a substring.
+ */
+function hasAdminRole(role: string | undefined): boolean {
+  return role?.split(",").some((entry) => entry.trim() === "admin") ?? false;
+}
+
+export type MemberAdminContext =
+  | { ok: true; orgId: string }
+  | { ok: false; reason: "missing-identity" | "not-admin" };
+
+// The same safe shape the notes keys require. The organization ID is bound as
+// a SQL parameter, but rejecting unexpected values keeps one identity rule
+// across the server and fails closed before any query.
+const SAFE_IDENTITY_SEGMENT = /^[A-Za-z0-9._~-]+$/;
+
+/**
+ * The caller of `list_company_members`, resolved only from the verified request
+ * context. `mcp-auth.ts` re-reads the membership from D1 on every request, so
+ * the role here is current even when the access token is old.
+ */
+export function memberAdminContext(auth: AuthInfo | undefined): MemberAdminContext {
+  const scope = noteScopeFromAuth(auth);
+  if (
+    !scope ||
+    !SAFE_IDENTITY_SEGMENT.test(scope.orgId) ||
+    !SAFE_IDENTITY_SEGMENT.test(scope.userId)
+  ) {
+    return { ok: false, reason: "missing-identity" };
+  }
+
+  const role = typeof auth?.extra?.role === "string" ? auth.extra.role : undefined;
+  return hasAdminRole(role)
+    ? { ok: true, orgId: scope.orgId }
+    : { ok: false, reason: "not-admin" };
 }
 
 /**
@@ -65,9 +130,16 @@ export type ServerDeps = {
    * `extra` holds the user, company and role that were re-checked in D1.
    */
   auth?: AuthInfo;
+  /** Tenant-scoped D1 reads, supplied by the Worker entry point. */
+  tenants: TenantStore;
 };
 
 export function createServer(deps: ServerDeps): McpServer {
+  const scope = noteScopeFromAuth(deps.auth);
+  const missingScopeError = toolError(
+    "This request has no verified user and company context, so notes cannot be read or changed. Sign in again and retry. Nothing was changed.",
+  );
+
   const server = new McpServer({
     name: "learn-mcp-step-04",
     version: "1.0.0",
@@ -115,10 +187,12 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ limit, cursor }) => {
+      if (!scope) return missingScopeError;
+
       let page: Awaited<ReturnType<typeof listNotes>>;
 
       try {
-        page = await listNotes({ limit, cursor });
+        page = await listNotes(scope, { limit, cursor });
       } catch (error) {
         logFailure("list_notes", error);
         // Do not claim the cursor is the cause: a storage outage looks the same
@@ -194,10 +268,12 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ id }) => {
+      if (!scope) return missingScopeError;
+
       let lookup: Awaited<ReturnType<typeof getNote>>;
 
       try {
-        lookup = await getNote(id);
+        lookup = await getNote(scope, id);
       } catch (error) {
         logFailure("get_note", error);
         return toolError(
@@ -265,10 +341,12 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ title, text }) => {
+      if (!scope) return missingScopeError;
+
       let note: Awaited<ReturnType<typeof createNote>>;
 
       try {
-        note = await createNote({ title, text });
+        note = await createNote(scope, { title, text });
       } catch (error) {
         logFailure("create_note", error);
 
@@ -320,10 +398,12 @@ export function createServer(deps: ServerDeps): McpServer {
       },
     },
     async ({ id }) => {
+      if (!scope) return missingScopeError;
+
       let result: Awaited<ReturnType<typeof deleteNote>>;
 
       try {
-        result = await deleteNote(id);
+        result = await deleteNote(scope, id);
       } catch (error) {
         logFailure("delete_note", error);
 
@@ -412,9 +492,61 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   );
 
+  // Admin-only read: the company comes from the verified request, never from
+  // the tool's arguments, and the role was re-read from D1 by the gate.
+  server.registerTool(
+    "list_company_members",
+    {
+      title: "List company members",
+      description:
+        "Admin-only. List the people in the signed-in user's company, with their name, email, role and join date. The company comes from the verified access token; this tool takes no company or user arguments and changes nothing.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({ members: z.array(companyMemberSchema) }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      const caller = memberAdminContext(deps.auth);
+
+      if (!caller.ok && caller.reason === "missing-identity") {
+        return toolError(
+          "This request has no verified user and company context. Sign in again and retry. Nothing was changed.",
+        );
+      }
+
+      if (!caller.ok) {
+        return toolError(
+          "Admin permission required (403): only a company admin can list company members. Ask an admin of your company for help.",
+        );
+      }
+
+      let members: OrganizationMember[];
+      try {
+        members = await deps.tenants.listOrganizationMembers(caller.orgId);
+      } catch (error) {
+        console.error("[members] list_company_members failed:", error);
+        return toolError("Could not list company members. Try again in a moment.");
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Found ${members.length} ${members.length === 1 ? "member" : "members"} in your company.`,
+          },
+        ],
+        structuredContent: { members },
+      };
+    },
+  );
+
   // The same notes are reachable three ways: tools for the model, resources
   // for the host or user to attach, and one prompt for a person to pick.
-  registerNotesResources(server);
+  registerNotesResources(server, scope);
   registerSummarizeNotesPrompt(server);
 
   return server;

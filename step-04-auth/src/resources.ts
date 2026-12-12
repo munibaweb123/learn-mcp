@@ -6,7 +6,7 @@ import {
   type ReadResourceResult,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { getNote, listNotes, NoteStoreError } from "./notes-store";
+import { getNote, listNotes, NoteStoreError, type NoteScope } from "./notes-store";
 
 /**
  * The notes server's MCP resources.
@@ -40,12 +40,16 @@ function logResourceFailure(operation: string, error: unknown): void {
   console.error(`[notes] ${operation} failed:`, cause);
 }
 
-/** Serves `resources/list`: the concrete notes that exist right now. */
-async function listNoteResources(): Promise<ListResourcesResult> {
+/** Serves `resources/list`: the concrete notes that exist for this caller. */
+async function listNoteResources(scope: NoteScope | undefined): Promise<ListResourcesResult> {
+  if (!scope) {
+    throw new Error("This request has no verified user and company context.");
+  }
+
   let page: Awaited<ReturnType<typeof listNotes>>;
 
   try {
-    page = await listNotes({ limit: MAX_RESOURCE_NOTES });
+    page = await listNotes(scope, { limit: MAX_RESOURCE_NOTES });
   } catch (error) {
     logResourceFailure("resources/list", error);
     throw new Error("Could not list the notes as resources. Try again in a moment.");
@@ -67,6 +71,7 @@ async function listNoteResources(): Promise<ListResourcesResult> {
 async function readNoteResource(
   uri: URL,
   variables: Record<string, string | string[]>,
+  scope: NoteScope | undefined,
 ): Promise<ReadResourceResult> {
   const rawId = variables.id;
   const id = typeof rawId === "string" ? rawId : rawId?.[0];
@@ -77,10 +82,16 @@ async function readNoteResource(
     throw new ResourceNotFoundError(uri.href);
   }
 
+  // Without a verified caller there is no tenant to read from. Answer as if the
+  // note is missing: never touch KV and never reveal another scope's data.
+  if (!scope) {
+    throw new ResourceNotFoundError(uri.href);
+  }
+
   let lookup: Awaited<ReturnType<typeof getNote>>;
 
   try {
-    lookup = await getNote(id);
+    lookup = await getNote(scope, id);
   } catch (error) {
     logResourceFailure("resources/read", error);
     throw new Error("Could not read the note because the notes store is temporarily unavailable.");
@@ -112,10 +123,15 @@ async function readNoteResource(
  * its `list` callback is what `resources/list` calls to show the notes that
  * exist today.
  */
-export function registerNotesResources(server: McpServer): void {
+export function registerNotesResources(
+  server: McpServer,
+  scope: NoteScope | undefined,
+): void {
   server.registerResource(
     "note",
-    new ResourceTemplate("note://{id}", { list: listNoteResources }),
+    new ResourceTemplate("note://{id}", {
+      list: () => listNoteResources(scope),
+    }),
     {
       title: "Note",
       description:
@@ -125,6 +141,6 @@ export function registerNotesResources(server: McpServer): void {
       // ttlMs 0 disables caching; private stops a shared cache reusing a reply.
       cacheHint: { ttlMs: 0, cacheScope: "private" },
     },
-    readNoteResource,
+    (uri, variables) => readNoteResource(uri, variables, scope),
   );
 }

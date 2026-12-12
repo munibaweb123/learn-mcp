@@ -42,10 +42,12 @@ const badHandler = createMcpHandler(createBadToolServer, { route: "/mcp" });
 // /mcp now requires a verified bearer token; this one belongs to a fresh user.
 let fixture: AuthFixture;
 let accessToken: string;
+let scope: { orgId: string; userId: string };
 
 beforeAll(async () => {
   fixture = await createAuthFixture();
   accessToken = await mintAccessToken(fixture);
+  scope = { orgId: fixture.orgId, userId: fixture.userId };
 });
 
 type ToolResult = {
@@ -71,13 +73,17 @@ type JsonRpcResponse<T> = {
   error?: { code?: number; message?: string };
 };
 
-function requestHeaders(method: string, toolName?: string): Record<string, string> {
+function requestHeaders(
+  method: string,
+  toolName?: string,
+  token: string = accessToken,
+): Record<string, string> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
     "MCP-Protocol-Version": "2026-07-28",
     "Mcp-Method": method,
-    authorization: `Bearer ${accessToken}`,
+    authorization: `Bearer ${token}`,
   };
   // `Mcp-Name` mirrors `params.name`, so it is sent only for methods that have one.
   if (toolName !== undefined) headers["Mcp-Name"] = toolName;
@@ -114,10 +120,15 @@ async function post<T>(
   method: string,
   params: Record<string, unknown>,
   id = 1,
+  token: string = accessToken,
 ): Promise<{ status: number; body: JsonRpcResponse<T> }> {
   const response = await exports.default.fetch(ENDPOINT, {
     method: "POST",
-    headers: requestHeaders(method, typeof params.name === "string" ? params.name : undefined),
+    headers: requestHeaders(
+      method,
+      typeof params.name === "string" ? params.name : undefined,
+      token,
+    ),
     body: JSON.stringify({
       jsonrpc: "2.0",
       id,
@@ -129,8 +140,13 @@ async function post<T>(
   return { status: response.status, body: await readJson<T>(response) };
 }
 
-function callTool(tool: string, args: Record<string, unknown>, id = 1) {
-  return post<ToolResult>("tools/call", { name: tool, arguments: args }, id);
+function callTool(
+  tool: string,
+  args: Record<string, unknown>,
+  id = 1,
+  token: string = accessToken,
+) {
+  return post<ToolResult>("tools/call", { name: tool, arguments: args }, id, token);
 }
 
 /** Waits, so that two notes get clearly different timestamps. */
@@ -148,7 +164,7 @@ function errorText(result: { body: JsonRpcResponse<ToolResult> }): string {
 }
 
 describe("step 03: notes tools", () => {
-  it("advertises exactly the four notes tools with the right annotations", async () => {
+  it("advertises the notes, member and identity tools with the right annotations", async () => {
     const { status, body } = await post<ToolsListResult>("tools/list", {});
 
     expect(status).toBe(200);
@@ -159,6 +175,7 @@ describe("step 03: notes tools", () => {
       "create_note",
       "delete_note",
       "get_note",
+      "list_company_members",
       "list_notes",
       "whoami",
     ]);
@@ -191,12 +208,13 @@ describe("step 03: notes tools", () => {
     expect(badBody.error).toBeUndefined();
     expect(badBody.result?.tools?.map((tool) => tool.name)).toContain("save");
 
-    // The production endpoint must still offer exactly the five good tools.
+    // The production endpoint must still offer exactly the good tools.
     const production = await post<ToolsListResult>("tools/list", {});
     expect(production.body.result?.tools?.map((tool) => tool.name).sort()).toEqual([
       "create_note",
       "delete_note",
       "get_note",
+      "list_company_members",
       "list_notes",
       "whoami",
     ]);
@@ -369,7 +387,8 @@ describe("step 03: notes tools", () => {
     const damagedId = crypto.randomUUID();
     // Valid JSON, but not a note: the kind of corruption a bad migration or a
     // hand-edited key produces.
-    await env.NOTES.put(`note:${damagedId}`, JSON.stringify({ id: damagedId, title: "Broken" }));
+    const damagedKey = `org:${scope.orgId}:user:${scope.userId}:note:${damagedId}`;
+    await env.NOTES.put(damagedKey, JSON.stringify({ id: damagedId, title: "Broken" }));
 
     const read = await callTool("get_note", { id: damagedId });
     expect(read.body.result?.isError).toBe(true);
@@ -381,23 +400,24 @@ describe("step 03: notes tools", () => {
     expect(errorText(removed).toLowerCase()).toContain("damaged");
     expect(removed.body.result?.structuredContent).toBeUndefined();
 
-    await env.NOTES.delete(`note:${damagedId}`);
+    await env.NOTES.delete(damagedKey);
   });
 
   it("treats invalid JSON as a damaged record, not a storage outage", async () => {
     const damagedId = crypto.randomUUID();
-    await env.NOTES.put(`note:${damagedId}`, "this is not json");
+    const damagedKey = `org:${scope.orgId}:user:${scope.userId}:note:${damagedId}`;
+    await env.NOTES.put(damagedKey, "this is not json");
 
     const read = await callTool("get_note", { id: damagedId });
     expect(read.body.result?.isError).toBe(true);
     expect(errorText(read).toLowerCase()).toContain("damaged");
 
-    await env.NOTES.delete(`note:${damagedId}`);
+    await env.NOTES.delete(damagedKey);
   });
 
   it("skips an index entry whose metadata is unreadable, and says so", async () => {
     const ghostId = crypto.randomUUID();
-    const key = `note-index:0000000000001:${ghostId}`;
+    const key = `org:${scope.orgId}:user:${scope.userId}:note-index:0000000000001:${ghostId}`;
     await env.NOTES.put(key, "", {
       metadata: { title: "Ghost", createdAt: "not-a-date" },
     });
@@ -414,7 +434,7 @@ describe("step 03: notes tools", () => {
 
   it("lists a ghost index entry but reports its missing record honestly", async () => {
     const ghostId = crypto.randomUUID();
-    const key = `note-index:0000000000002:${ghostId}`;
+    const key = `org:${scope.orgId}:user:${scope.userId}:note-index:0000000000002:${ghostId}`;
     await env.NOTES.put(key, "", {
       metadata: { title: "Ghost record", createdAt: new Date().toISOString() },
     });
@@ -452,7 +472,7 @@ describe("step 03: notes tools", () => {
 
     let caught: unknown;
     try {
-      await createNote({ title: "Partial", text: "Body" }, namespace);
+      await createNote(scope, { title: "Partial", text: "Body" }, namespace);
     } catch (error) {
       caught = error;
     }
@@ -462,7 +482,8 @@ describe("step 03: notes tools", () => {
     expect(error.kind).toBe("create-failed");
     // The record write is undone; the index was never written.
     expect(deletedKeys).toHaveLength(1);
-    expect(deletedKeys[0]).toMatch(/^note:[0-9a-f-]{36}$/);
+    expect(deletedKeys[0]?.startsWith(`org:${scope.orgId}:user:${scope.userId}:note:`)).toBe(true);
+    expect(deletedKeys[0]).toMatch(/note:[0-9a-f-]{36}$/);
   });
 
   it("reports an unlisted note when create_note rollback also fails", async () => {
@@ -480,7 +501,7 @@ describe("step 03: notes tools", () => {
 
     let caught: unknown;
     try {
-      await createNote({ title: "Orphan", text: "Body" }, namespace);
+      await createNote(scope, { title: "Orphan", text: "Body" }, namespace);
     } catch (error) {
       caught = error;
     }
@@ -513,7 +534,7 @@ describe("step 03: notes tools", () => {
 
     let caught: unknown;
     try {
-      await deleteNote(stored.id, firstFailure);
+      await deleteNote(scope, stored.id, firstFailure);
     } catch (error) {
       caught = error;
     }
@@ -534,7 +555,7 @@ describe("step 03: notes tools", () => {
 
     caught = undefined;
     try {
-      await deleteNote(stored.id, secondFailure);
+      await deleteNote(scope, stored.id, secondFailure);
     } catch (error) {
       caught = error;
     }
@@ -548,7 +569,7 @@ describe("step 03: notes tools", () => {
 
     let caught: unknown;
     try {
-      await getNote(id, fakeNamespace({ get: async () => { throw new Error("raw KV detail"); } }));
+      await getNote(scope, id, fakeNamespace({ get: async () => { throw new Error("raw KV detail"); } }));
     } catch (error) {
       caught = error;
     }
@@ -558,7 +579,7 @@ describe("step 03: notes tools", () => {
 
     caught = undefined;
     try {
-      await listNotes({ limit: 10 }, fakeNamespace({ list: async () => { throw new Error("raw list detail"); } }));
+      await listNotes(scope, { limit: 10 }, fakeNamespace({ list: async () => { throw new Error("raw list detail"); } }));
     } catch (error) {
       caught = error;
     }
@@ -666,4 +687,163 @@ describe("step 03: notes tools", () => {
     },
     30_000,
   );
+});
+
+describe("step 04: notes are isolated by verified organization and user", () => {
+  function listedIds(result: { body: JsonRpcResponse<ToolResult> }): string[] {
+    const notes = (result.body.result?.structuredContent?.notes ?? []) as Array<{ id?: string }>;
+    return notes.map((note) => String(note.id ?? "")).filter(Boolean);
+  }
+
+  async function createUserInOrganization(orgId: string): Promise<string> {
+    const second = await createAuthFixture();
+    await env.AUTH_DB.prepare(
+      'INSERT INTO "member" ("id", "organizationId", "userId", "role", "createdAt") VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind(crypto.randomUUID(), orgId, second.userId, "member", new Date().toISOString())
+      .run();
+
+    return mintAccessToken({ ...second, orgId });
+  }
+
+  it("stores a note under the caller's organization and user prefix", async () => {
+    const created = await callTool("create_note", {
+      title: "Scoped key check",
+      text: "The record must carry both identities.",
+    });
+    const id = String(created.body.result?.structuredContent?.id ?? "");
+
+    const stored = await env.NOTES.get(
+      `org:${scope.orgId}:user:${scope.userId}:note:${id}`,
+    );
+    expect(stored).toBeTruthy();
+  });
+
+  it("keeps two users in one organization apart", async () => {
+    const created = await callTool("create_note", {
+      title: "Only A may read this",
+      text: "Same company, different user.",
+    });
+    const id = String(created.body.result?.structuredContent?.id ?? "");
+    const secondToken = await createUserInOrganization(fixture.orgId);
+
+    const listed = await callTool("list_notes", { limit: 50 }, 11, secondToken);
+    expect(listedIds(listed)).not.toContain(id);
+
+    const read = await callTool("get_note", { id }, 12, secondToken);
+    expect(read.body.result?.isError).toBe(true);
+    expect(errorText(read)).toContain("No note has the ID");
+
+    const removed = await callTool("delete_note", { id }, 13, secondToken);
+    expect(removed.body.result?.structuredContent?.deleted).toBe(false);
+
+    const ownerRead = await callTool("get_note", { id }, 14);
+    expect(ownerRead.body.result?.isError).not.toBe(true);
+  });
+
+  it("keeps two organizations apart", async () => {
+    const created = await callTool("create_note", {
+      title: "Only this company may read this",
+      text: "A token from another company must not reach it.",
+    });
+    const id = String(created.body.result?.structuredContent?.id ?? "");
+
+    const other = await createAuthFixture();
+    const otherToken = await mintAccessToken(other);
+
+    const listed = await callTool("list_notes", { limit: 50 }, 21, otherToken);
+    expect(listedIds(listed)).not.toContain(id);
+
+    const read = await callTool("get_note", { id }, 22, otherToken);
+    expect(read.body.result?.isError).toBe(true);
+    expect(errorText(read)).toContain("No note has the ID");
+
+    const removed = await callTool("delete_note", { id }, 23, otherToken);
+    expect(removed.body.result?.structuredContent?.deleted).toBe(false);
+
+    const ownerRead = await callTool("get_note", { id }, 24);
+    expect(ownerRead.body.result?.isError).not.toBe(true);
+  });
+
+  it("does not leak another scope through pagination or a reused cursor", async () => {
+    const ownIds = new Set<string>();
+    for (let index = 0; index < 5; index += 1) {
+      const created = await callTool("create_note", {
+        title: `Paging A ${index}`,
+        text: "Belongs to A.",
+      });
+      ownIds.add(String(created.body.result?.structuredContent?.id ?? ""));
+    }
+
+    const other = await createAuthFixture();
+    const otherToken = await mintAccessToken(other);
+    const otherIds = new Set<string>();
+    for (let index = 0; index < 5; index += 1) {
+      const created = await callTool("create_note", {
+        title: `Paging B ${index}`,
+        text: "Belongs to B.",
+      }, 30 + index, otherToken);
+      otherIds.add(String(created.body.result?.structuredContent?.id ?? ""));
+    }
+
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    let firstOwnCursor: string | undefined;
+
+    do {
+      const page = await callTool("list_notes", {
+        limit: 5,
+        ...(cursor === undefined ? {} : { cursor }),
+      });
+      expect(page.body.result?.isError).not.toBe(true);
+
+      for (const id of listedIds(page)) {
+        expect(otherIds.has(id), "another organization's note appeared").toBe(false);
+        seen.add(id);
+      }
+
+      const next = page.body.result?.structuredContent?.nextCursor;
+      firstOwnCursor ??= typeof next === "string" ? next : undefined;
+      cursor = typeof next === "string" ? next : undefined;
+    } while (cursor !== undefined);
+
+    for (const id of ownIds) expect(seen.has(id)).toBe(true);
+    expect(firstOwnCursor).toBeTruthy();
+
+    const reused = await callTool(
+      "list_notes",
+      { limit: 5, cursor: String(firstOwnCursor) },
+      99,
+      otherToken,
+    );
+    expect(reused.body.result?.isError).toBe(true);
+    expect(errorText(reused).toLowerCase()).toContain("cursor");
+  });
+
+  it("fails closed without a verified scope", async () => {
+    const { noteScopeFromAuth } = await import("../src/server");
+    expect(noteScopeFromAuth(undefined)).toBeUndefined();
+    expect(noteScopeFromAuth({ token: "t", clientId: "c", scopes: [] })).toBeUndefined();
+    expect(noteScopeFromAuth({ token: "t", clientId: "c", scopes: [], extra: { orgId: "org-A" } })).toBeUndefined();
+    expect(noteScopeFromAuth({ token: "t", clientId: "c", scopes: [], extra: { userId: "user-A" } })).toBeUndefined();
+  });
+
+  it("never touches KV when the scope is missing or unsafe", async () => {
+    let touched = false;
+    const namespace = fakeNamespace({
+      get: async () => { touched = true; return null; },
+      list: async () => { touched = true; return { keys: [], list_complete: true }; },
+      put: async () => { touched = true; },
+      delete: async () => { touched = true; },
+    });
+
+    await expect(
+      getNote({ orgId: "", userId: "user-A" }, crypto.randomUUID(), namespace),
+    ).rejects.toBeInstanceOf(NoteStoreError);
+    await expect(
+      listNotes({ orgId: "org-A", userId: "" }, { limit: 1 }, namespace),
+    ).rejects.toBeInstanceOf(NoteStoreError);
+
+    expect(touched).toBe(false);
+  });
 });

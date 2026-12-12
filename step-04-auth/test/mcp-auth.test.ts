@@ -8,6 +8,7 @@
  */
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
+import { memberAdminContext } from "../src/server";
 import {
   createAuthFixture,
   mintAccessToken,
@@ -94,6 +95,29 @@ async function readJson(response: Response): Promise<JsonRpcBody> {
     return JSON.parse(data[data.length - 1] ?? "{}") as JsonRpcBody;
   }
   return JSON.parse(text) as JsonRpcBody;
+}
+
+async function addMemberToFixtureCompany(
+  role: "admin" | "member" = "member",
+): Promise<{ userId: string; membershipId: string; token: string }> {
+  const second = await createAuthFixture();
+  const membershipId = crypto.randomUUID();
+
+  await env.AUTH_DB.prepare(
+    'INSERT INTO "member" ("id", "organizationId", "userId", "role", "createdAt") VALUES (?, ?, ?, ?, ?)',
+  )
+    .bind(membershipId, fixture.orgId, second.userId, role, new Date().toISOString())
+    .run();
+
+  return {
+    userId: second.userId,
+    membershipId,
+    token: await mintAccessToken({ ...second, orgId: fixture.orgId }),
+  };
+}
+
+async function removeMembership(id: string): Promise<void> {
+  await env.AUTH_DB.prepare('DELETE FROM "member" WHERE "id" = ?').bind(id).run();
 }
 
 describe("task 5: MCP bearer authentication", () => {
@@ -217,5 +241,176 @@ describe("task 5: MCP bearer authentication", () => {
     const removed = await post(token, "tools/call", { name: "delete_note", arguments: { id } });
     const removedBody = await readJson(removed);
     expect(removedBody.result?.structuredContent?.deleted).toBe(true);
+  });
+
+  it("lets an admin list the members of their own company", async () => {
+    const added = await addMemberToFixtureCompany();
+    try {
+      const token = await mintAccessToken(fixture);
+      const response = await post(token, "tools/call", {
+        name: "list_company_members",
+        arguments: {},
+      });
+      const body = await readJson(response);
+
+      expect(response.status).toBe(200);
+      expect(body.result?.isError).not.toBe(true);
+
+      const members = (body.result?.structuredContent?.members ?? []) as Array<
+        Record<string, unknown>
+      >;
+      expect(members.some((member) => member.userId === fixture.userId)).toBe(true);
+      expect(members.some((member) => member.userId === added.userId)).toBe(true);
+
+      for (const member of members) {
+        expect(Object.keys(member).sort()).toEqual([
+          "email",
+          "joinedAt",
+          "name",
+          "role",
+          "userId",
+        ]);
+      }
+    } finally {
+      await removeMembership(added.membershipId);
+    }
+  });
+
+  it("returns an admin-only tool error to a normal member", async () => {
+    const added = await addMemberToFixtureCompany("member");
+    try {
+      const response = await post(added.token, "tools/call", {
+        name: "list_company_members",
+        arguments: {},
+      });
+      const body = await readJson(response);
+
+      expect(body.result?.isError).toBe(true);
+      const text = body.result?.content?.[0]?.text ?? "";
+      expect(text).toContain("403");
+      expect(text.toLowerCase()).toContain("admin");
+      expect(body.result?.structuredContent).toBeUndefined();
+    } finally {
+      await removeMembership(added.membershipId);
+    }
+  });
+
+  it("never returns another company's members, even when orgId and userId arguments are supplied", async () => {
+    const other = await createAuthFixture();
+    const otherToken = await mintAccessToken(other);
+
+    const otherResponse = await post(otherToken, "tools/call", {
+      name: "list_company_members",
+      arguments: {},
+    });
+    const otherBody = await readJson(otherResponse);
+    const otherMembers = (otherBody.result?.structuredContent?.members ?? []) as Array<{
+      userId?: string;
+    }>;
+    expect(otherMembers.some((member) => member.userId === other.userId)).toBe(true);
+
+    const token = await mintAccessToken(fixture);
+    const response = await post(token, "tools/call", {
+      name: "list_company_members",
+      arguments: { orgId: other.orgId, userId: other.userId },
+    });
+    const body = await readJson(response);
+    const members = (body.result?.structuredContent?.members ?? []) as Array<{
+      userId?: string;
+      email?: string;
+    }>;
+
+    expect(members.some((member) => member.userId === other.userId)).toBe(false);
+    expect(members.some((member) => member.email === other.email)).toBe(false);
+  });
+
+  it("fails closed when the identity is missing", async () => {
+    expect(memberAdminContext(undefined)).toEqual({
+      ok: false,
+      reason: "missing-identity",
+    });
+    expect(
+      memberAdminContext({
+        token: "t",
+        clientId: "c",
+        scopes: [],
+        extra: { orgId: "org:A", userId: "user-A", role: "admin" },
+      }),
+    ).toEqual({ ok: false, reason: "missing-identity" });
+
+    // The gate rejects a token with no company before it looks up a membership.
+    const token = await mintAccessToken(fixture, { org_id: "" });
+    const response = await post(token, "tools/call", {
+      name: "list_company_members",
+      arguments: {},
+    });
+    const body = await readJson(response);
+
+    expect(response.status).toBe(403);
+    expect(body.error?.message).toContain("does not identify a company");
+  });
+
+  it("denies a demoted admin on the next request with the same token", async () => {
+    const token = await mintAccessToken(fixture);
+
+    await env.AUTH_DB.prepare(
+      'UPDATE "member" SET "role" = ? WHERE "organizationId" = ? AND "userId" = ?',
+    )
+      .bind("member", fixture.orgId, fixture.userId)
+      .run();
+
+    try {
+      const response = await post(token, "tools/call", {
+        name: "list_company_members",
+        arguments: {},
+      });
+      const body = await readJson(response);
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("403");
+    } finally {
+      await env.AUTH_DB.prepare(
+        'UPDATE "member" SET "role" = ? WHERE "organizationId" = ? AND "userId" = ?',
+      )
+        .bind("admin", fixture.orgId, fixture.userId)
+        .run();
+    }
+  });
+
+  it("returns one entry per person when a member has duplicate membership rows", async () => {
+    const added = await addMemberToFixtureCompany("member");
+    const duplicateId = crypto.randomUUID();
+
+    await env.AUTH_DB.prepare(
+      'INSERT INTO "member" ("id", "organizationId", "userId", "role", "createdAt") VALUES (?, ?, ?, ?, ?)',
+    )
+      .bind(
+        duplicateId,
+        fixture.orgId,
+        added.userId,
+        "admin",
+        new Date(Date.now() + 1_000).toISOString(),
+      )
+      .run();
+
+    try {
+      const token = await mintAccessToken(fixture);
+      const response = await post(token, "tools/call", {
+        name: "list_company_members",
+        arguments: {},
+      });
+      const body = await readJson(response);
+      const members = (body.result?.structuredContent?.members ?? []) as Array<{
+        userId?: string;
+        role?: string;
+      }>;
+
+      const matching = members.filter((member) => member.userId === added.userId);
+      expect(matching).toHaveLength(1);
+      expect(String(matching[0]?.role).split(",").sort()).toEqual(["admin", "member"]);
+    } finally {
+      await removeMembership(duplicateId);
+      await removeMembership(added.membershipId);
+    }
   });
 });

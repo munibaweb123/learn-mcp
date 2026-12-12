@@ -33,10 +33,12 @@ const NETWORK_TIMEOUT = 20_000;
 // /mcp now requires a verified bearer token; this one belongs to a fresh user.
 let fixture: AuthFixture;
 let accessToken: string;
+let scope: { orgId: string; userId: string };
 
 beforeAll(async () => {
   fixture = await createAuthFixture();
   accessToken = await mintAccessToken(fixture);
+  scope = { orgId: fixture.orgId, userId: fixture.userId };
 });
 
 type ToolResult = {
@@ -99,13 +101,17 @@ type GetPromptResult = {
   }>;
 };
 
-function requestHeaders(method: string, name?: string): Record<string, string> {
+function requestHeaders(
+  method: string,
+  name?: string,
+  token: string = accessToken,
+): Record<string, string> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
     "MCP-Protocol-Version": "2026-07-28",
     "Mcp-Method": method,
-    authorization: `Bearer ${accessToken}`,
+    authorization: `Bearer ${token}`,
   };
   // SEP-2243 mirrors the routing parameter into `Mcp-Name`: the tool name for
   // tools/call, the prompt name for prompts/get, and the URI for
@@ -150,10 +156,11 @@ async function post<T>(
   method: string,
   params: Record<string, unknown>,
   id = 1,
+  token: string = accessToken,
 ): Promise<{ status: number; body: JsonRpcResponse<T> }> {
   const response = await exports.default.fetch(ENDPOINT, {
     method: "POST",
-    headers: requestHeaders(method, mirroredName(method, params)),
+    headers: requestHeaders(method, mirroredName(method, params), token),
     body: JSON.stringify({
       jsonrpc: "2.0",
       id,
@@ -352,7 +359,8 @@ describe("step 03: notes as resources", () => {
       const damagedId = crypto.randomUUID();
       // Valid JSON, but not a note: the kind of corruption a bad migration or a
       // hand-edited key produces.
-      await env.NOTES.put(`note:${damagedId}`, JSON.stringify({ id: damagedId, title: "Broken" }));
+      const damagedKey = `org:${scope.orgId}:user:${scope.userId}:note:${damagedId}`;
+      await env.NOTES.put(damagedKey, JSON.stringify({ id: damagedId, title: "Broken" }));
 
       try {
         const { body } = await post<ResourceReadResult>("resources/read", {
@@ -363,8 +371,34 @@ describe("step 03: notes as resources", () => {
         expect(body.error?.code).toBe(-32603);
         expect(body.error?.message?.toLowerCase()).toContain("damaged");
       } finally {
-        await env.NOTES.delete(`note:${damagedId}`);
+        await env.NOTES.delete(damagedKey);
       }
+    },
+    NETWORK_TIMEOUT,
+  );
+
+  it(
+    "lists and reads only resources in the caller's scope",
+    async () => {
+      const id = await createNote("Private to A", "Another user must not see this.");
+
+      const other = await createAuthFixture();
+      const otherToken = await mintAccessToken(other);
+
+      const listed = await post<ResourcesListResult>("resources/list", {}, 2, otherToken);
+      expect(listed.status).toBe(200);
+      expect(
+        (listed.body.result?.resources ?? []).some((entry) => entry.uri === `note://${id}`),
+      ).toBe(false);
+
+      const read = await post<ResourceReadResult>(
+        "resources/read",
+        { uri: `note://${id}` },
+        3,
+        otherToken,
+      );
+      expect(read.body.result).toBeUndefined();
+      expect(read.body.error?.code).toBe(-32602);
     },
     NETWORK_TIMEOUT,
   );
