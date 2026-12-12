@@ -6,6 +6,8 @@ declare global {
     BETTER_AUTH_URL: string;
     /** Better Auth signing secret, supplied as a Worker secret binding. */
     BETTER_AUTH_SECRET: string;
+    /** Neon Postgres connection string, supplied as a Worker secret binding. */
+    DATABASE_URL: string;
   }
 
   namespace Cloudflare {
@@ -14,6 +16,8 @@ declare global {
       BETTER_AUTH_URL: string;
       /** Better Auth signing secret, supplied as a Worker secret binding. */
       BETTER_AUTH_SECRET: string;
+      /** Neon Postgres connection string, supplied as a Worker secret binding. */
+      DATABASE_URL: string;
     }
   }
 }

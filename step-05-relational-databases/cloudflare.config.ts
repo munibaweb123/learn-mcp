@@ -11,6 +11,7 @@ export default defineConfig({
 				"https://learn-mcp-step-05.shonni-munni.workers.dev",
 			),
 			BETTER_AUTH_SECRET: bindings.secret(),
+			DATABASE_URL: bindings.secret(),
 			AUTH_DB: bindings.d1({ name: "learn-mcp-step-05-auth" }),
 			NOTES: bindings.kv(),
 		},

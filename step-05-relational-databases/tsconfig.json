@@ -19,7 +19,9 @@
   "include": [
     "src/**/*.ts",
     "test/**/*.ts",
+    "scripts/**/*.ts",
     "vitest.config.ts",
+    "vitest.migrations.config.ts",
     "vite.config.ts",
     "cloudflare.config.ts",
     ".cloudflare/types"

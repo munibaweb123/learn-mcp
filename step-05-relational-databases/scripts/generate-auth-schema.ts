@@ -9,6 +9,7 @@ import type { TenantStore } from "../src/tenant-store.ts";
 // called. It exists only to satisfy the same configuration the Worker builds.
 const tenants: TenantStore = {
   listMemberships: async () => [],
+  listOrganizationMembers: async () => [],
   findMemberships: async () => [],
   firstOrganizationId: async () => undefined,
   ensurePersonalCompany: async () => ({ ok: false, reason: "unavailable" }),

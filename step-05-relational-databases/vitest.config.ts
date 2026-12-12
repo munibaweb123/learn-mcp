@@ -8,6 +8,11 @@ const migrations = await readD1Migrations("./migrations");
 
 // Tests run inside the Workers runtime (Miniflare), configured from cloudflare.config.ts.
 export default defineConfig({
+  test: {
+    // Migration-runner tests use Node's filesystem APIs and run in their own
+    // Node-environment Vitest config instead.
+    exclude: ["test/migrations/**", "**/node_modules/**", "**/.git/**"],
+  },
   plugins: [
     cloudflareTest({
       config: true,
