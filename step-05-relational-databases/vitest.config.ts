@@ -6,11 +6,11 @@ import { defineConfig } from "vitest/config";
 // `readD1Migrations` runs here, in Node; `applyD1Migrations` runs in the tests.
 const migrations = await readD1Migrations("./migrations");
 
-// Tests run inside the Workers runtime (Miniflare), configured from wrangler.jsonc.
+// Tests run inside the Workers runtime (Miniflare), configured from cloudflare.config.ts.
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: "./wrangler.jsonc" },
+      config: true,
       miniflare: {
         bindings: {
           // Test-only value. The real secret comes from .dev.vars or a Worker secret.

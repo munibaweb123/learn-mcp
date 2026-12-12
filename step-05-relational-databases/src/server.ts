@@ -179,7 +179,7 @@ export function createServer(deps: ServerDeps): McpServer {
   );
 
   const server = new McpServer({
-    name: "learn-mcp-step-04",
+    name: "learn-mcp-step-05",
     version: "1.0.0",
   });
 

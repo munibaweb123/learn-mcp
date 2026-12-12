@@ -19,7 +19,7 @@ import { z } from "zod";
  */
 export function createBadToolServer(): McpServer {
   const server = new McpServer({
-    name: "learn-mcp-step-04-bad-tool",
+    name: "learn-mcp-step-05-bad-tool",
     version: "0.0.0",
   });
 

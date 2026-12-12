@@ -1,12 +1,13 @@
 {
-  "name": "learn-mcp-step-04",
+  "name": "learn-mcp-step-05",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "wrangler types && tsc",
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types && tsc",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -19,11 +20,12 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
     "@cloudflare/vitest-plugin": "1.11.0",
     "@types/node": "26.6.11",
+    "cf": "^1.1.0",
     "typescript": "7.0.2",
     "vite": "8.4.2",
-    "vitest": "5.1.2",
-    "wrangler": "4.172.0"
+    "vitest": "5.1.2"
   }
 }

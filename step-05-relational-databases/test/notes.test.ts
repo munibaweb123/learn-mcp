@@ -689,7 +689,7 @@ describe("step 03: notes tools", () => {
   );
 });
 
-describe("step 04: notes are isolated by verified organization and user", () => {
+describe("step 05: notes are isolated by verified organization and user", () => {
   function listedIds(result: { body: JsonRpcResponse<ToolResult> }): string[] {
     const notes = (result.body.result?.structuredContent?.notes ?? []) as Array<{ id?: string }>;
     return notes.map((note) => String(note.id ?? "")).filter(Boolean);

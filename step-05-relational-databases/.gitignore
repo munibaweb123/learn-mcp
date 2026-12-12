@@ -13,3 +13,8 @@ coverage/
 .dev.vars
 .dev.vars.*
 !.dev.vars.example
+
+.dev.vars*
+.env*
+!.env.example
+.cloudflare/

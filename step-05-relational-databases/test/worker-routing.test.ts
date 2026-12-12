@@ -39,7 +39,7 @@ describe("Worker request routing", () => {
       const protect = vi.fn() as unknown as Protect;
       const fetch = createWorkerFetch(authFactory, mcpHandler, protect);
 
-      const request = new Request(`https://learn-mcp-step-04.example.test${path}`, {
+      const request = new Request(`https://learn-mcp-step-05.example.test${path}`, {
         headers: {
           authorization: "Bearer incoming-access-token",
           cookie: "better-auth.session_token=incoming; theme=dark",
@@ -77,7 +77,7 @@ describe("Worker request routing", () => {
 
     const response = await fetch(
       new Request(
-        "https://learn-mcp-step-04.example.test/.well-known/oauth-protected-resource/mcp",
+        "https://learn-mcp-step-05.example.test/.well-known/oauth-protected-resource/mcp",
       ),
       env,
       {} as ExecutionContext,
@@ -104,7 +104,7 @@ describe("Worker request routing", () => {
 
     const fetch = createWorkerFetch(authFactory, mcpHandler, protect);
     const response = await fetch(
-      new Request("https://learn-mcp-step-04.example.test/mcp", { method: "POST" }),
+      new Request("https://learn-mcp-step-05.example.test/mcp", { method: "POST" }),
       env,
       {} as ExecutionContext,
     );
@@ -122,7 +122,7 @@ describe("Worker request routing", () => {
     const fetch = createWorkerFetch(authFactory, mcpHandler, protect);
 
     const response = await fetch(
-      new Request("https://learn-mcp-step-04.example.test/unrelated"),
+      new Request("https://learn-mcp-step-05.example.test/unrelated"),
       env,
       {} as ExecutionContext,
     );
