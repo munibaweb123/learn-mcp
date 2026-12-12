@@ -1,0 +1,10 @@
+# Copy this file to .dev.vars for local development and replace the placeholder.
+# .dev.vars is git-ignored; never commit a real secret.
+
+# Generate a long random value, for example with:
+#   openssl rand -base64 32
+BETTER_AUTH_SECRET=replace-with-a-long-random-value
+
+# Wrangler's local development origin. Production sets BETTER_AUTH_URL in
+# wrangler.jsonc to the Worker's public workers.dev origin.
+BETTER_AUTH_URL=http://localhost:8787
