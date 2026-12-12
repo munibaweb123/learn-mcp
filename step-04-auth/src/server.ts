@@ -43,6 +43,44 @@ const companyMemberSchema = z.object({
   joinedAt: z.string(),
 });
 
+/**
+ * Turns one stored value into a single readable line.
+ *
+ * Names come from users, so they can contain line breaks, control characters
+ * or runs of whitespace. Left alone, a name could add a fake bullet line to the
+ * list. Everything is flattened to one trimmed line, and an empty result gets
+ * an explicit fallback instead of an awkward gap.
+ */
+function formatMemberField(value: string | undefined, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+
+  const normalized = value
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return normalized || fallback;
+}
+
+/**
+ * The readable twin of `structuredContent.members`. Hosts that render only
+ * text content still need the person's details, not just a count.
+ */
+export function formatMemberListText(members: OrganizationMember[]): string {
+  if (members.length === 0) return "No members were found in your company.";
+
+  const lines = members.map((member) => {
+    const name = formatMemberField(member.name, "(no name)");
+    const email = formatMemberField(member.email, "(no email)");
+    const role = formatMemberField(member.role, "unknown role");
+    const joinedAt = formatMemberField(member.joinedAt, "(unknown date)");
+
+    return `- ${name} <${email}> (${role}), joined ${joinedAt}`;
+  });
+
+  return `Found ${members.length} ${members.length === 1 ? "member" : "members"} in your company.\n${lines.join("\n")}`;
+}
+
 /** One consistent shape for every recoverable tool error. */
 function toolError(text: string) {
   return {
@@ -536,7 +574,7 @@ export function createServer(deps: ServerDeps): McpServer {
         content: [
           {
             type: "text",
-            text: `Found ${members.length} ${members.length === 1 ? "member" : "members"} in your company.`,
+            text: formatMemberListText(members),
           },
         ],
         structuredContent: { members },

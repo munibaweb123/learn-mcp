@@ -8,7 +8,7 @@
  */
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
-import { memberAdminContext } from "../src/server";
+import { formatMemberListText, memberAdminContext } from "../src/server";
 import {
   createAuthFixture,
   mintAccessToken,
@@ -99,7 +99,7 @@ async function readJson(response: Response): Promise<JsonRpcBody> {
 
 async function addMemberToFixtureCompany(
   role: "admin" | "member" = "member",
-): Promise<{ userId: string; membershipId: string; token: string }> {
+): Promise<{ userId: string; email: string; membershipId: string; token: string }> {
   const second = await createAuthFixture();
   const membershipId = crypto.randomUUID();
 
@@ -111,6 +111,7 @@ async function addMemberToFixtureCompany(
 
   return {
     userId: second.userId,
+    email: second.email,
     membershipId,
     token: await mintAccessToken({ ...second, orgId: fixture.orgId }),
   };
@@ -243,6 +244,103 @@ describe("task 5: MCP bearer authentication", () => {
     expect(removedBody.result?.structuredContent?.deleted).toBe(true);
   });
 
+  it("includes one member's details in the text content", async () => {
+    const solo = await createAuthFixture();
+    const token = await mintAccessToken(solo);
+
+    const response = await post(token, "tools/call", {
+      name: "list_company_members",
+      arguments: {},
+    });
+    const body = await readJson(response);
+    const members = (body.result?.structuredContent?.members ?? []) as Array<{
+      userId?: string;
+      name?: string;
+      email?: string;
+      role?: string;
+      joinedAt?: string;
+    }>;
+    const text = body.result?.content?.[0]?.text ?? "";
+
+    expect(members).toHaveLength(1);
+    expect(members[0]?.userId).toBe(solo.userId);
+    expect(text).toContain(String(members[0]?.name));
+    expect(text).toContain(String(members[0]?.email));
+    expect(text).toContain(String(members[0]?.role));
+    expect(text).toContain(String(members[0]?.joinedAt));
+  });
+
+  it("returns a clear empty state with no empty bullet", () => {
+    const text = formatMemberListText([]);
+    expect(text).toBe("No members were found in your company.");
+    expect(text).not.toContain("- ");
+  });
+
+  it("keeps normal member formatting unchanged", () => {
+    const text = formatMemberListText([
+      {
+        userId: "user-1",
+        name: "Ada Admin",
+        email: "ada@example.com",
+        role: "admin",
+        joinedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ]);
+
+    expect(text).toBe(
+      "Found 1 member in your company.\n- Ada Admin <ada@example.com> (admin), joined 2026-12-12T00:00:00.000Z",
+    );
+  });
+
+  it("normalizes control characters and repeated whitespace in every field", () => {
+    const text = formatMemberListText([
+      {
+        userId: "user-1",
+        name: "  Ada\r\nAdmin\t",
+        email: " ada@example.com\u0000 ",
+        role: " admin\t ",
+        joinedAt: " 2026-12-12T00:00:00.000Z\r\n",
+      },
+    ]);
+
+    expect(text).toBe(
+      "Found 1 member in your company.\n- Ada Admin <ada@example.com> (admin), joined 2026-12-12T00:00:00.000Z",
+    );
+  });
+
+  it("cannot inject a fake member bullet through a name", () => {
+    const text = formatMemberListText([
+      {
+        userId: "user-1",
+        name: "Alice\r\n- Mallory <mallory@example.com> (admin), joined 2026-01-01",
+        email: "alice@example.com",
+        role: "member",
+        joinedAt: "2026-12-12T00:00:00.000Z",
+      },
+    ]);
+
+    const bullets = text.split("\n").filter((line) => line.startsWith("- "));
+    expect(bullets).toHaveLength(1);
+    expect(text).not.toContain("\n- Mallory");
+    expect(text).toContain("Alice - Mallory");
+  });
+
+  it("uses clear fallbacks for empty or missing fields", () => {
+    const text = formatMemberListText([
+      {
+        userId: "user-1",
+        name: "",
+        email: "   ",
+        role: undefined as unknown as string,
+        joinedAt: undefined as unknown as string,
+      },
+    ]);
+
+    expect(text).toBe(
+      "Found 1 member in your company.\n- (no name) <(no email)> (unknown role), joined (unknown date)",
+    );
+  });
+
   it("lets an admin list the members of their own company", async () => {
     const added = await addMemberToFixtureCompany();
     try {
@@ -262,6 +360,7 @@ describe("task 5: MCP bearer authentication", () => {
       expect(members.some((member) => member.userId === fixture.userId)).toBe(true);
       expect(members.some((member) => member.userId === added.userId)).toBe(true);
 
+      const text = body.result?.content?.[0]?.text ?? "";
       for (const member of members) {
         expect(Object.keys(member).sort()).toEqual([
           "email",
@@ -270,6 +369,9 @@ describe("task 5: MCP bearer authentication", () => {
           "role",
           "userId",
         ]);
+        const email = String(member.email);
+        expect(text).toContain(email);
+        expect(text.split(email).length - 1, `${email} appears once`).toBe(1);
       }
     } finally {
       await removeMembership(added.membershipId);
@@ -320,8 +422,11 @@ describe("task 5: MCP bearer authentication", () => {
       email?: string;
     }>;
 
+    const text = body.result?.content?.[0]?.text ?? "";
     expect(members.some((member) => member.userId === other.userId)).toBe(false);
     expect(members.some((member) => member.email === other.email)).toBe(false);
+    expect(text).not.toContain(other.userId);
+    expect(text).not.toContain(other.email);
   });
 
   it("fails closed when the identity is missing", async () => {
@@ -408,6 +513,9 @@ describe("task 5: MCP bearer authentication", () => {
       const matching = members.filter((member) => member.userId === added.userId);
       expect(matching).toHaveLength(1);
       expect(String(matching[0]?.role).split(",").sort()).toEqual(["admin", "member"]);
+
+      const text = body.result?.content?.[0]?.text ?? "";
+      expect(text.split(added.email).length - 1, "duplicate member appears once").toBe(1);
     } finally {
       await removeMembership(duplicateId);
       await removeMembership(added.membershipId);
