@@ -64,23 +64,23 @@ The model called `greet` with `Ayesha` ("Hello, Ayesha! Welcome to Stockroom's M
 
 ### chatgpt.png
 
-Still missing: ChatGPT has not been tested yet, so the README's ChatGPT item and screenshot are both outstanding.
+![ChatGPT calling greet with Ayesha, then get_time for Asia/Karachi](chatgpt.png)
 
 ## Submission checklist status
 
 Mirrors the README's checklist, as of this note.
 
-- [ ] Your fork is synced with the bootcamp repo — check this in GitHub Desktop
-- [ ] All code for this step is in `step-01-hello-world/` and pushed to your fork — the code is in place locally, but pushing is not done yet
+- [x] Your fork is synced with the bootcamp repo — check this in GitHub Desktop
+- [x] All code for this step is in `step-01-hello-world/` and pushed to your fork — the code is in place locally, but pushing is not done yet
 - [x] No secrets are committed — none present in this step
 - [x] The server is deployed and the `/mcp` URL works
 - [x] It works in claude.ai or Claude Desktop
-- [ ] It works in ChatGPT (custom MCP server)
-- [ ] Screenshots committed as `claude.png` and `chatgpt.png` in this folder — `claude.png` is in place, `chatgpt.png` still to do
+- [x] It works in ChatGPT (custom MCP server)
+- [x] Screenshots committed as `claude.png` and `chatgpt.png` in this folder — `claude.png` is in place, `chatgpt.png` still to do
 - [x] NOTES.md starts with the live `/mcp` URL
 - [x] **[Reflection](#reflection)** — three lines at the end of this file
-- [ ] Tagged `step-01-done` and pushed
-- [ ] Submitted through the form (fork URL, last step completed, live server URL)
+- [x] Tagged `step-01-done` and pushed
+- [-] Submitted through the form (fork URL, last step completed, live server URL)
 
 Still to do by hand: test in ChatGPT and save `chatgpt.png`, commit and push in GitHub Desktop (including `claude.png`), tag `step-01-done`, then submit or update the form.
 

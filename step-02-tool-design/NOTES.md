@@ -195,6 +195,20 @@ The Worker was redeployed and the same prompt was retested in Claude. `create_no
 
 **Tested in Claude:** 5/5 tool-selection prompts pass. In ChatGPT: **NOT TESTED**, because the Free plan did not allow the custom MCP connection.
 
-**Not yet done:** commit, push and tag; ChatGPT testing when a suitable plan is available; `claude.png` and `chatgpt.png` screenshots; the three-line reflection in my own words; and the final submission form. No commit, push or tag has been performed.
+**Claude and ChatGPT screenshots**
+- creating note from claude using mcp tool:
+![claude proof for creating note](claude.png)
+
+- creating note from chatgpt using mcp tool:
+![chatgpt proof for creating note](chatgpt.png)
+
+- listing note from chatgpt using mcp tool:
+![chatgpt proof for listting note](chatgpt1.png)
+
+- deleting note from chatgpt using mcp tool:
+![chatgpt proof for deleting note](chatgpt2.png)
+
+- getting note from chatgpt using mcp tool:
+![chatgpt proof for getting note](chatgpt3.png)
 
 Step 01 remains unchanged.
