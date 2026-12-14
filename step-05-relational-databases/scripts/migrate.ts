@@ -12,6 +12,10 @@ const MIGRATIONS_DIRECTORY = path.resolve(
 );
 const MIGRATION_FILENAME = /^\d{4}_[a-z0-9_]+\.sql$/;
 const MIGRATION_LOCK_KEY = 0x53544550; // "STEP" as a stable 32-bit advisory-lock key.
+// "STEPG": a session-level planning lock that serializes the ledger check and
+// the migrations that follow it. The per-migration lock above protects one
+// migration at a time, not the decision about which migrations may run.
+const MIGRATION_PLAN_LOCK_KEY = 0x53544547;
 
 const TARGET_ENVIRONMENT = {
   test: "DATABASE_URL_TEST",
@@ -25,6 +29,8 @@ export type MigrationArgs = {
   target: MigrationTarget;
   yes: boolean;
   dryRun: boolean;
+  /** Inclusive upper bound: a migration filename, or a four-digit prefix. */
+  through?: string;
 };
 
 export type MigrationFile = {
@@ -62,6 +68,7 @@ export class MigrationError extends Error {
 export function parseMigrationArgs(argv: string[]): MigrationArgs {
   let values: {
     target?: string;
+    through?: string;
     yes?: boolean;
     "dry-run"?: boolean;
   };
@@ -71,13 +78,23 @@ export function parseMigrationArgs(argv: string[]): MigrationArgs {
       args: argv,
       options: {
         target: { type: "string" },
+        through: { type: "string" },
         yes: { type: "boolean", default: false },
         "dry-run": { type: "boolean", default: false },
       },
       strict: true,
+      tokens: true,
     });
+    // parseArgs keeps the last value of a repeated option, so count tokens.
+    const throughCount = parsed.tokens.filter(
+      (token) => token.kind === "option" && token.name === "through",
+    ).length;
+    if (throughCount > 1) {
+      throw new MigrationError("Duplicate --through. Supply it once.");
+    }
     values = parsed.values;
-  } catch {
+  } catch (error) {
+    if (error instanceof MigrationError) throw error;
     // parseArgs can include the offending positional value in its message.
     // That value might be a connection string, so never forward it.
     throw new MigrationError(
@@ -106,7 +123,19 @@ export function parseMigrationArgs(argv: string[]): MigrationArgs {
     );
   }
 
-  return { target, yes: values.yes ?? false, dryRun };
+  const through = values.through;
+  if (through !== undefined && (through.length === 0 || through.trim() !== through)) {
+    throw new MigrationError(
+      "Invalid --through value. Use a migration filename or a four-digit prefix.",
+    );
+  }
+
+  return {
+    target,
+    yes: values.yes ?? false,
+    dryRun,
+    ...(through !== undefined ? { through } : {}),
+  };
 }
 
 /**
@@ -176,34 +205,82 @@ export async function loadMigrations(
   );
 }
 
-export function planMigrations(
+/**
+ * Resolve --through to one discovered migration filename. An exact filename
+ * wins; otherwise a four-digit prefix must match exactly one migration. Errors
+ * never include the supplied value, which could be a connection string.
+ */
+export function resolveThroughFilename(
+  through: string | undefined,
+  migrations: MigrationFile[],
+): string | null {
+  if (through === undefined) return null;
+  if (through.length === 0 || through.trim() !== through) {
+    throw new MigrationError(
+      "Invalid --through value. Use a migration filename or a four-digit prefix.",
+    );
+  }
+
+  const filenames = migrations.map((migration) => migration.filename);
+  if (filenames.includes(through)) return through;
+
+  if (/^\d{4}$/.test(through)) {
+    const matches = filenames.filter((filename) =>
+      filename.startsWith(`${through}_`),
+    );
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      throw new MigrationError(
+        `Ambiguous --through prefix: it matches ${matches.length} migrations.`,
+      );
+    }
+    throw new MigrationError("Unknown --through migration. Check db/migrations.");
+  }
+
+  throw new MigrationError(
+    "Invalid --through value. Use a migration filename or a four-digit prefix.",
+  );
+}
+
+/**
+ * The inclusive range ending at cutoff, in the existing deterministic order.
+ * `cutoff` must be a full migration filename returned by
+ * resolveThroughFilename; a raw four-digit prefix is not accepted here.
+ */
+export function selectMigrationsThrough(
+  migrations: MigrationFile[],
+  cutoff: string,
+): MigrationFile[] {
+  // Filenames are zero-padded ASCII, so string order is the bytewise order
+  // used by selectMigrationFilenames.
+  return migrations.filter((migration) => migration.filename <= cutoff);
+}
+
+/**
+ * Check every ledger row against the complete discovered set, even rows after
+ * the cutoff, so a range run cannot hide a checksum mismatch or a vanished
+ * migration. Then reject a database that is already past the cutoff.
+ */
+function assertAppliedMigrationsMatch(
   migrations: MigrationFile[],
   applied: AppliedMigration[],
-): MigrationPlan {
+): void {
   const appliedByFilename = new Map(
     applied.map((migration) => [migration.filename, migration.checksum]),
   );
-  const pending: MigrationFile[] = [];
-  const skipped: MigrationFile[] = [];
-
-  const localFilenames = new Set(migrations.map((migration) => migration.filename));
 
   for (const migration of migrations) {
     const existingChecksum = appliedByFilename.get(migration.filename);
-
-    if (existingChecksum === undefined) {
-      pending.push(migration);
-    } else if (existingChecksum !== migration.checksum) {
+    if (existingChecksum !== undefined && existingChecksum !== migration.checksum) {
       throw new MigrationError(
         `Migration ${migration.filename} changed after it was applied.`,
       );
-    } else {
-      skipped.push(migration);
     }
   }
 
   // A recorded migration that disappeared from disk means the local history
   // and the database history disagree. Stop instead of silently ignoring it.
+  const localFilenames = new Set(migrations.map((migration) => migration.filename));
   for (const appliedMigration of applied) {
     if (!localFilenames.has(appliedMigration.filename)) {
       throw new MigrationError(
@@ -211,8 +288,66 @@ export function planMigrations(
       );
     }
   }
+}
+
+export function planMigrations(
+  migrations: MigrationFile[],
+  applied: AppliedMigration[],
+): MigrationPlan {
+  assertAppliedMigrationsMatch(migrations, applied);
+  const appliedByFilename = new Set(applied.map((migration) => migration.filename));
+  const pending: MigrationFile[] = [];
+  const skipped: MigrationFile[] = [];
+
+  for (const migration of migrations) {
+    if (appliedByFilename.has(migration.filename)) {
+      skipped.push(migration);
+    } else {
+      pending.push(migration);
+    }
+  }
 
   return { pending, skipped };
+}
+
+/**
+ * Plan the inclusive range up to an already-resolved cutoff. Call
+ * resolveThroughFilename first: a raw prefix is not a valid cutoff here, and
+ * every filename sharing that prefix would sort after it.
+ */
+export function planMigrationsThrough(
+  migrations: MigrationFile[],
+  applied: AppliedMigration[],
+  cutoff: string,
+): MigrationPlan {
+  assertAppliedMigrationsMatch(migrations, applied);
+
+  const beyond = applied
+    .map((migration) => migration.filename)
+    .filter((filename) => filename > cutoff)
+    .sort()[0];
+  if (beyond !== undefined) {
+    throw new MigrationError(
+      `Database is already beyond the requested migration level (${cutoff}); ${beyond} is applied.`,
+    );
+  }
+
+  return planMigrations(selectMigrationsThrough(migrations, cutoff), applied);
+}
+
+/** Print a dry-run preview; with a cutoff, only the selected range. */
+export function printDryRun(
+  migrations: MigrationFile[],
+  cutoff: string | null,
+): void {
+  if (cutoff !== null) {
+    console.log(`Through: ${cutoff} (inclusive)`);
+  }
+  const selected =
+    cutoff === null ? migrations : selectMigrationsThrough(migrations, cutoff);
+  for (const migration of selected) {
+    console.log(`DRY RUN ${migration.filename}`);
+  }
 }
 
 async function ensureSchemaMigrations(client: MigrationClient): Promise<void> {
@@ -298,29 +433,47 @@ async function applyPendingMigrations(
 export async function runMigrations(
   client: MigrationClient,
   migrations: MigrationFile[],
-  options: { dryRun?: boolean } = {},
+  options: { dryRun?: boolean; through?: string } = {},
 ): Promise<void> {
+  // Resolve before touching the database so an invalid cutoff cannot write.
+  const cutoff = resolveThroughFilename(options.through, migrations);
+
   if (options.dryRun) {
-    for (const migration of migrations) {
-      console.log(`DRY RUN ${migration.filename}`);
+    printDryRun(migrations, cutoff);
+    return;
+  }
+
+  // The per-migration locks protect one migration at a time. They do not stop
+  // another runner from applying a migration beyond this run's cutoff between
+  // the ledger check and the selected migrations. Every execution path takes
+  // this session lock first, then the per-migration transaction lock, so the
+  // order is consistent and cannot deadlock with itself.
+  await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_PLAN_LOCK_KEY]);
+  try {
+    await ensureSchemaMigrations(client);
+    const applied = await readAppliedMigrations(client);
+    const plan =
+      cutoff === null
+        ? planMigrations(migrations, applied)
+        : planMigrationsThrough(migrations, applied, cutoff);
+
+    for (const migration of plan.skipped) {
+      console.log(`SKIP ${migration.filename}`);
     }
-    return;
+
+    if (plan.pending.length === 0) {
+      console.log("No pending migrations.");
+      return;
+    }
+
+    await applyPendingMigrations(client, plan.pending);
+  } finally {
+    try {
+      await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_PLAN_LOCK_KEY]);
+    } catch {
+      // A closed connection releases a session lock. Never mask the real error.
+    }
   }
-
-  await ensureSchemaMigrations(client);
-  const applied = await readAppliedMigrations(client);
-  const plan = planMigrations(migrations, applied);
-
-  for (const migration of plan.skipped) {
-    console.log(`SKIP ${migration.filename}`);
-  }
-
-  if (plan.pending.length === 0) {
-    console.log("No pending migrations.");
-    return;
-  }
-
-  await applyPendingMigrations(client, plan.pending);
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
@@ -330,6 +483,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     const args = parseMigrationArgs(argv);
     target = args.target;
     const migrations = await loadMigrations();
+    // Resolve before any connection: an invalid or ambiguous cutoff must fail
+    // locally. The resolved value is an exact filename, so passing it through
+    // the execution path re-resolves deterministically without a raw prefix.
+    const cutoff = resolveThroughFilename(args.through, migrations);
 
     console.log(`Target: ${args.target}`);
 
@@ -337,9 +494,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       console.log(
         "Dry run previews local migration files only; it does not test database connectivity or SQL validity.",
       );
-      for (const migration of migrations) {
-        console.log(`DRY RUN ${migration.filename}`);
-      }
+      printDryRun(migrations, cutoff);
       return;
     }
 
@@ -361,7 +516,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     try {
       await client.connect();
       connected = true;
-      await runMigrations(client as unknown as MigrationClient, migrations);
+      await runMigrations(client as unknown as MigrationClient, migrations, {
+        through: cutoff ?? undefined,
+      });
     } finally {
       try {
         await client.end();

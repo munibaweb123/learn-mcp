@@ -18,6 +18,7 @@ import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const ENV_FILE = path.join(REPO_ROOT, ".env.migrations");
@@ -28,10 +29,10 @@ const SOURCE_TEST = path.join(
   "0006.integration.test.ts",
 );
 const VITEST = path.join(REPO_ROOT, "node_modules", "vitest", "vitest.mjs");
+const VITEST_CONFIG = path.join(REPO_ROOT, "vitest.migrations.config.ts");
 const REPO_NODE_MODULES = path.join(REPO_ROOT, "node_modules");
 const PACKAGE_JSON = '{ "type": "module" }';
 const EXPECTED_PROJECT = "gentle-wave-30714092";
-const EXPECTED_DATABASE = "neondb";
 
 type Failure = {
   operation: string;
@@ -41,12 +42,12 @@ type Failure = {
   vitestExitCode: number | null;
 };
 
-class HarnessError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-  ) {
+export class HarnessError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
     super(message);
+    this.code = code;
     this.name = "HarnessError";
   }
 }
@@ -372,7 +373,13 @@ function buildChildEnvironment(databaseUrl: string): NodeJS.ProcessEnv {
   return environment;
 }
 
-function parseConfirmationArgs(args: string[]): void {
+export type Confirmations = {
+  project: string;
+  branch: string;
+  database: string;
+};
+
+export function parseConfirmationArgs(args: string[]): Confirmations {
   const known = new Set([
     "--confirmed-project",
     "--confirmed-branch",
@@ -404,13 +411,10 @@ function parseConfirmationArgs(args: string[]): void {
       "confirm the project, branch and database in the Neon Console and pass all three flags",
     );
   }
-  if (
-    project !== EXPECTED_PROJECT ||
-    database !== EXPECTED_DATABASE
-  ) {
+  if (project !== EXPECTED_PROJECT) {
     throw new HarnessError(
       "ARG_MISMATCH",
-      "confirmed project or database does not match the expected target",
+      "confirmed project does not match the expected target",
     );
   }
   // The branch is caller-supplied: there is no default and no inference from
@@ -422,12 +426,71 @@ function parseConfirmationArgs(args: string[]): void {
       "confirmed branch is not a valid Neon branch ID",
     );
   }
+
+  return { project, branch, database };
+}
+
+/**
+ * The database component of the connection URL, percent-decoded. Error
+ * messages are fixed and never include the URL or the parsed name.
+ */
+export function databaseNameFromUrl(databaseUrl: string): string {
+  let url: URL;
+  try {
+    url = new URL(databaseUrl);
+  } catch {
+    throw new HarnessError("DATABASE_URL", "the database URL is not valid");
+  }
+
+  const encoded = url.pathname.startsWith("/")
+    ? url.pathname.slice(1)
+    : url.pathname;
+  if (encoded.length === 0) {
+    throw new HarnessError("DATABASE_NAME", "the database URL has no database name");
+  }
+
+  let name: string;
+  try {
+    name = decodeURIComponent(encoded);
+  } catch {
+    throw new HarnessError("DATABASE_NAME", "the database name is not valid");
+  }
+
+  if (name.length === 0 || name.includes("/") || name.includes("\0")) {
+    throw new HarnessError("DATABASE_NAME", "the database name is not valid");
+  }
+  return name;
+}
+
+export function assertConfirmedDatabase(
+  database: string,
+  databaseUrl: string,
+): void {
+  if (databaseNameFromUrl(databaseUrl) !== database) {
+    throw new HarnessError(
+      "ARG_DATABASE_MISMATCH",
+      "confirmed database does not match the connection URL",
+    );
+  }
+}
+
+/** The exact Vitest invocation for the temporary copy of the 0006 suite. */
+export function buildVitestArgs(tempDir: string): string[] {
+  return [
+    VITEST,
+    "run",
+    "--config",
+    VITEST_CONFIG,
+    "--root",
+    tempDir,
+    "test/migrations/0006.integration.test.ts",
+  ];
 }
 
 function main(): void {
-  parseConfirmationArgs(process.argv.slice(2));
+  const confirmations = parseConfirmationArgs(process.argv.slice(2));
 
-  for (const required of [SOURCE_TEST, ENV_FILE, VITEST]) {
+  for (const required of [SOURCE_TEST, ENV_FILE, VITEST, VITEST_CONFIG]) {
     if (!exists(required)) {
       throw new HarnessError("MISSING_PATH", `required path is missing: ${path.basename(required)}`);
     }
@@ -448,6 +511,7 @@ function main(): void {
   expectedCopy = copy;
 
   const databaseUrl = parseDatabaseUrlTest(fs.readFileSync(ENV_FILE));
+  assertConfirmedDatabase(confirmations.database, databaseUrl);
 
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "learn-mcp-0006-"));
   assertNormalDirectory(tempDir);
@@ -481,7 +545,7 @@ function main(): void {
   vitestLaunched = true;
   const result = spawnSync(
     process.execPath,
-    [VITEST, "run", "--root", tempDir, "test/migrations/0006.integration.test.ts"],
+    buildVitestArgs(tempDir),
     {
       cwd: REPO_ROOT,
       env: childEnvironment,
@@ -510,98 +574,106 @@ function main(): void {
   }
 }
 
-try {
-  main();
-} catch (error) {
-  recordFailure("main", "RUN", error);
-} finally {
-  runIsolated("post_run_source_hash", "SOURCE", () => {
-    if (sourceHash && sha256File(SOURCE_TEST) !== sourceHash) {
-      throw new HarnessError("SOURCE_CHANGED", "source hash changed during the run");
-    }
-  });
-
-  runIsolated("temp_test_content", "TREE", () => {
-    if (tempTestPath && expectedCopy) assertFileEquals(tempTestPath, expectedCopy);
-  });
-
-  runIsolated("junction_cleanup", "JUNCTION", () => {
-    if (junctionCreated && junctionPath && exists(junctionPath)) {
-      if (!junctionVerified) {
-        throw new HarnessError("JUNCTION_UNVERIFIED", "junction was not verified");
+function runCli(): void {
+  try {
+    main();
+  } catch (error) {
+    recordFailure("main", "RUN", error);
+  } finally {
+    runIsolated("post_run_source_hash", "SOURCE", () => {
+      if (sourceHash && sha256File(SOURCE_TEST) !== sourceHash) {
+        throw new HarnessError("SOURCE_CHANGED", "source hash changed during the run");
       }
-      verifyJunction();
-      fs.rmdirSync(junctionPath);
-    }
-  });
+    });
 
-  runIsolated("junction_absence", "JUNCTION", () => {
-    if (junctionPath) assertAbsent(junctionPath);
-  });
+    runIsolated("temp_test_content", "TREE", () => {
+      if (tempTestPath && expectedCopy) assertFileEquals(tempTestPath, expectedCopy);
+    });
 
-  runIsolated("tree_inventory", "TREE", () => {
-    if (tempDir && exists(tempDir)) verifyTreeInventory(false);
-  });
+    runIsolated("junction_cleanup", "JUNCTION", () => {
+      if (junctionCreated && junctionPath && exists(junctionPath)) {
+        if (!junctionVerified) {
+          throw new HarnessError("JUNCTION_UNVERIFIED", "junction was not verified");
+        }
+        verifyJunction();
+        fs.rmdirSync(junctionPath);
+      }
+    });
 
-  const unsafe = failures.some(
-    (failure) => failure.category === "JUNCTION" || failure.category === "TREE",
-  );
-  if (unsafe) {
-    parentState = "PRESERVED";
-    recordFailure(
-      "parent_cleanup",
-      "PARENT",
-      new HarnessError(
-        "PARENT_PRESERVED",
-        `temporary directory preserved at ${tempDir ?? "(unknown)"}`,
-      ),
+    runIsolated("junction_absence", "JUNCTION", () => {
+      if (junctionPath) assertAbsent(junctionPath);
+    });
+
+    runIsolated("tree_inventory", "TREE", () => {
+      if (tempDir && exists(tempDir)) verifyTreeInventory(false);
+    });
+
+    const unsafe = failures.some(
+      (failure) => failure.category === "JUNCTION" || failure.category === "TREE",
     );
-  } else {
-    runIsolated("parent_cleanup", "PARENT", () => {
-      if (tempDir && exists(tempDir)) {
+    if (unsafe) {
+      parentState = "PRESERVED";
+      recordFailure(
+        "parent_cleanup",
+        "PARENT",
+        new HarnessError(
+          "PARENT_PRESERVED",
+          `temporary directory preserved at ${tempDir ?? "(unknown)"}`,
+        ),
+      );
+    } else {
+      runIsolated("parent_cleanup", "PARENT", () => {
+        if (tempDir && exists(tempDir)) {
+          try {
+            fs.rmSync(tempDir, { recursive: true, force: false });
+          } catch (error) {
+            parentState = "CLEANUP_FAILED";
+            throw error;
+          }
+        }
+        parentState = "DELETED";
+      });
+
+      runIsolated("parent_absence", "PARENT", () => {
+        if (!tempDir || parentState !== "DELETED") return;
         try {
-          fs.rmSync(tempDir, { recursive: true, force: false });
+          assertAbsent(tempDir);
         } catch (error) {
-          parentState = "CLEANUP_FAILED";
+          parentState =
+            error instanceof HarnessError && error.code === "PATH_PRESENT"
+              ? "CLEANUP_FAILED"
+              : "ABSENCE_UNVERIFIED";
           throw error;
         }
-      }
-      parentState = "DELETED";
-    });
+      });
+    }
+  }
 
-    runIsolated("parent_absence", "PARENT", () => {
-      if (!tempDir || parentState !== "DELETED") return;
-      try {
-        assertAbsent(tempDir);
-      } catch (error) {
-        parentState =
-          error instanceof HarnessError && error.code === "PATH_PRESENT"
-            ? "CLEANUP_FAILED"
-            : "ABSENCE_UNVERIFIED";
-        throw error;
-      }
-    });
+  for (const failure of failures) {
+    console.error(
+      `[${failure.category}] ${failure.operation}: ${failure.message}` +
+        ` (vitest launched: ${failure.vitestLaunched}, code: ${failure.vitestExitCode ?? "none"})`,
+    );
+  }
+  if (vitestExitCode !== null) {
+    console.error(`Vitest exit code: ${vitestExitCode}`);
+  }
+  console.error(
+    `Temporary directory: ${parentState}` +
+      (parentState === "PRESERVED" ? ` at ${tempDir ?? "(unknown)"}` : ""),
+  );
+
+  if (failures.length > 0) {
+    process.exitCode = 1;
+  } else if (vitestExitCode === null) {
+    process.exitCode = 1;
+  } else {
+    process.exitCode = vitestExitCode;
   }
 }
 
-for (const failure of failures) {
-  console.error(
-    `[${failure.category}] ${failure.operation}: ${failure.message}` +
-      ` (vitest launched: ${failure.vitestLaunched}, code: ${failure.vitestExitCode ?? "none"})`,
-  );
-}
-if (vitestExitCode !== null) {
-  console.error(`Vitest exit code: ${vitestExitCode}`);
-}
-console.error(
-  `Temporary directory: ${parentState}` +
-    (parentState === "PRESERVED" ? ` at ${tempDir ?? "(unknown)"}` : ""),
-);
+const invokedDirectly =
+  process.argv[1] !== undefined &&
+  import.meta.url === pathToFileURL(process.argv[1]).href;
 
-if (failures.length > 0) {
-  process.exitCode = 1;
-} else if (vitestExitCode === null) {
-  process.exitCode = 1;
-} else {
-  process.exitCode = vitestExitCode;
-}
+if (invokedDirectly) runCli();

@@ -11,7 +11,12 @@ export default defineConfig({
   test: {
     // Migration-runner tests use Node's filesystem APIs and run in their own
     // Node-environment Vitest config instead.
-    exclude: ["test/migrations/**", "**/node_modules/**", "**/.git/**"],
+    exclude: [
+      "test/migrations/**",
+      "test/scripts/run-0006-isolated.test.ts",
+      "**/node_modules/**",
+      "**/.git/**",
+    ],
   },
   plugins: [
     cloudflareTest({

@@ -323,6 +323,8 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         { code: "23514", constraint: "idempotency_keys_state_check" },
       );
 
+      // Direct final inserts pass the CHECK shape far enough to reach the
+      // lifecycle trigger first, so only the SQLSTATE is guaranteed here.
       await expectFailureInSavepoint(
         () =>
           client.query(
@@ -331,7 +333,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
              VALUES ($1, $2, $3, 'confirm_same', 'succeeded')`,
             [orgId, nextDigest(), nextDigest()],
           ),
-        { code: "23514", constraint: "idempotency_keys_state_check" },
+        { code: "23514" },
       );
 
       await expectFailureInSavepoint(
@@ -342,7 +344,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
              VALUES ($1, $2, $3, 'case_create', 'succeeded', now())`,
             [orgId, nextDigest(), nextDigest()],
           ),
-        { code: "23514", constraint: "idempotency_keys_state_check" },
+        { code: "23514" },
       );
 
       await expectFailureInSavepoint(
@@ -355,7 +357,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
                      'TEST', $4, now())`,
             [orgId, nextDigest(), nextDigest(), caseId],
           ),
-        { code: "23514", constraint: "idempotency_keys_state_check" },
+        { code: "23514" },
       );
     });
   });
@@ -890,7 +892,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       `SELECT
          c.conrelid::regclass::text AS table_name,
          c.contype,
-         (SELECT array_agg(a.attname ORDER BY k.ord)
+         (SELECT array_agg(a.attname::text ORDER BY k.ord)
             FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
             JOIN pg_attribute a
               ON a.attrelid = c.conrelid AND a.attnum = k.attnum) AS columns
@@ -909,11 +911,11 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
     const child = await client.query(
       `SELECT
          c.confrelid::regclass::text AS referenced_table,
-         (SELECT array_agg(a.attname ORDER BY k.ord)
+         (SELECT array_agg(a.attname::text ORDER BY k.ord)
             FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
             JOIN pg_attribute a
               ON a.attrelid = c.conrelid AND a.attnum = k.attnum) AS child_columns,
-         (SELECT array_agg(a.attname ORDER BY k.ord)
+         (SELECT array_agg(a.attname::text ORDER BY k.ord)
             FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
             JOIN pg_attribute a
               ON a.attrelid = c.confrelid AND a.attnum = k.attnum) AS parent_columns
