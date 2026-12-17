@@ -8,6 +8,7 @@ import {
   type McpFetchHandler,
   type ProtectMcp,
 } from "./mcp-auth";
+import { createSalesStore } from "./sales-store";
 import { createServer } from "./server";
 import { createTenantStore } from "./tenant-store";
 
@@ -32,9 +33,9 @@ import { createTenantStore } from "./tenant-store";
 const handler = createMcpHandler(
   (ctx) =>
     createServer({
-      onNotesChanged: () => handler.notify.resourcesChanged(),
       auth: ctx.authInfo,
       tenants: createTenantStore(env.AUTH_DB),
+      sales: createSalesStore(env.DATABASE_URL),
     }),
   { route: "/mcp" },
 );
@@ -277,8 +278,8 @@ function authJsonRequest(request: Request, path: string, body: unknown): Request
 }
 
 /** Rebuilds the authorize URL from the signed page query without trusting a host. */
-function authorizeUrl(request: Request, oauthQuery: string): string {
-  const url = new URL("/api/auth/oauth2/authorize", request.url);
+function authorizeUrl(betterAuthUrl: string, oauthQuery: string): string {
+  const url = new URL("/api/auth/oauth2/authorize", betterAuthUrl);
   for (const [key, value] of new URLSearchParams(oauthQuery)) {
     url.searchParams.append(key, value);
   }
@@ -384,6 +385,7 @@ async function handleLoginPost(
   request: Request,
   auth: Auth,
   secret: string,
+  betterAuthUrl: string,
 ): Promise<Response> {
   const form = await request.formData();
   const oauthQuery = String(form.get("oauth_query") ?? "");
@@ -445,7 +447,7 @@ async function handleLoginPost(
     });
   }
 
-  const headers = new Headers({ location: authorizeUrl(request, oauthQuery) });
+  const headers = new Headers({ location: authorizeUrl(betterAuthUrl, oauthQuery) });
   for (const cookie of sessionHeaders.getSetCookie()) headers.append("set-cookie", cookie);
   headers.append("set-cookie", csrfCookie(request, "", 0));
   return new Response(null, { status: 302, headers });
@@ -614,7 +616,12 @@ export function createWorkerFetch(
       // an unused instance left pending in this isolate blocks the next one's
       // database work.
       return request.method === "POST"
-        ? handleLoginPost(request, authFactory(env), env.BETTER_AUTH_SECRET)
+        ? handleLoginPost(
+            request,
+            authFactory(env),
+            env.BETTER_AUTH_SECRET,
+            env.BETTER_AUTH_URL,
+          )
         : handleLoginPage(request, env.BETTER_AUTH_SECRET);
     }
 

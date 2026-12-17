@@ -96,4 +96,236 @@ ORD-MULTI-002  1  USB Cable     Electronics
 ORD-MULTI-002  2  Water Bottle  Lifestyle
 ```
 
-This completes 1NF only. 2NF and 3NF are still to come.
+---
+
+## How staging, 2NF and 3NF fit together
+
+The same sales facts move through three layers, and none of them deletes the layer before it:
+
+- **`staging`** is the raw evidence: the flat spreadsheet and its 1NF split into lines and product occurrences.
+- **`sales_2nf`** is the teaching model: each fact is attached to the key it really describes (order, line, product), but some transitive dependencies are left in place on purpose.
+- **`sales`** is the final 3NF business model: customers, categories, products and orders are stored once, and order items hold the sale.
+
+A later migration never edits an earlier one. Each layer is built from the one before it.
+
+## Second Normal Form (2NF)
+
+**The rule.** In a table with a composite key, every non-key column must depend on the *whole* key, not just part of it.
+
+**An honest note first.** The 1NF tables have surrogate keys (`row_id`, `line_id`), so they formally satisfy 2NF already. The problem appears when we name the business key of one order line: `(order_id, product)`. Under that key, the order's date and customer depend only on `order_id`, and the product's category depends only on the product. A surrogate key hides that; it does not remove it.
+
+Migration `0013_sales_2nf_intermediate.sql` makes those dependencies visible by splitting the data:
+
+- **`sales_2nf.order_headers`**, key `(org_id, order_id)`: one row per order, holding the order date and the customer's source details.
+- **`sales_2nf.order_lines`**, key `(org_id, order_id, source_line_id)`: one row per source line, holding `quantity` and the line's `unit_price`. `source_line_id` is the original `staging.sales_lines.line_id`.
+- **`sales_2nf.product_catalog`**, key `(org_id, product_key)`: one row per product identity, with its display name and category. `product_key` is the product name lowercased, trimmed and with repeated spaces collapsed.
+- **`sales_2nf.line_products`**, key `(org_id, order_id, source_line_id, product_index)`: one row per product occurrence on a line.
+
+The relationships are:
+
+- `order_lines` points to `order_headers` on `(org_id, order_id)`.
+- `order_lines` points back to `staging.sales_lines` on `(org_id, source_line_id)`.
+- `line_products` points to `order_lines` on `(org_id, order_id, source_line_id)`.
+- `line_products` points to `product_catalog` on `(org_id, product_key)`.
+
+**Why this is still not 3NF.** `order_headers` still has `order_id → customer_email → customer name and city`. `product_catalog` repeats the category with every product. `line_products` repeats the product identity on every occurrence. Those are transitive dependencies, and they are exactly what 3NF removes.
+
+For the demo data this layer holds 242 order headers, 242 order lines, 244 product occurrences and 5 catalog products.
+
+## Third Normal Form (3NF)
+
+**The rule.** No non-key column may depend on another non-key column. Each fact lives once, in the table it describes.
+
+Migrations `0014_sales_3nf_reference_and_orders.sql` and `0015_sales_order_items.sql` build the final model:
+
+- **`sales.customers`**, key `(org_id, customer_id)`, unique `(org_id, email_key)`: one row per customer per company. `email_key` is `lower(trim(email))`; the name and city are display values.
+- **`sales.categories`**, key `(org_id, category_id)`, unique `(org_id, name_key)`: one row per category identity.
+- **`sales.products`**, key `(org_id, product_id)`, unique `(org_id, name_key)`: one row per product, with a foreign key `(org_id, category_id)` to categories.
+- **`sales.orders`**, key `(org_id, order_id)`: the order date and a foreign key `(org_id, customer_id)` to customers.
+- **`sales.source_line_registry`**, key `(org_id, source_line_id)`: the one final disposition of each source line, either `normalized` or `quarantined`.
+- **`sales.order_items`**, key `(org_id, order_id, source_line_id)`, unique `(org_id, source_line_id)`: the sale of one product, with `quantity` and the historical `unit_price`. Foreign keys point to orders, products and the registry.
+- **`sales.unallocated_order_lines`**, key `(org_id, source_line_id)`: a whole source line set aside because it contains more than one product. Foreign keys point to orders and the registry.
+
+**Why the registry and quarantine exist.** After 1NF, a line can contain several products, but its quantity and price describe the whole line. Splitting them per product would invent an allocation. Instead:
+
+- exactly one product occurrence becomes one `order_items` row;
+- more than one occurrence becomes one `unallocated_order_lines` row;
+- zero occurrences is rejected.
+
+The registry stores the decision once, and deferred database checks require the matching child. Migration `0016_staging_2nf_occurrence_integrity.sql` adds the exact bidirectional comparison between staging product occurrences and the 2NF copy, so neither side can drift unnoticed.
+
+For the demo data: 242 registry rows = 240 order items + 2 quarantined lines. Quantities reconcile as 480 normalized + 3 quarantined = 483.
+
+## Why `unit_price` stays on `sales.order_items`
+
+`unit_price` on an order item is the price the customer actually paid at the time of sale. That is a fact about the sale, not about the product's current catalog entry. `sales.products` deliberately has no price column.
+
+If the price were read from the product instead, a later catalog price change would silently rewrite old invoices. Keeping the value on the item is a **deliberate exception to 3NF**: the product's current price and the sale's price are different facts.
+
+## Final ER diagram
+
+This reflects the sales, staging and 2NF tables implemented by migrations `0001`–`0016`. The separate `identity` review schema is not part of the sales model.
+
+```mermaid
+erDiagram
+  STAGING_SALES_LINES ||--o{ STAGING_SALES_LINE_PRODUCTS : "has occurrences"
+  STAGING_SALES_LINES ||--o| SALES_2NF_ORDER_LINES : "is normalized as"
+  STAGING_SALES_LINES ||--o| SALES_SOURCE_LINE_REGISTRY : "has disposition"
+
+  SALES_2NF_ORDER_HEADERS ||--o{ SALES_2NF_ORDER_LINES : "has lines"
+  SALES_2NF_ORDER_LINES ||--o{ SALES_2NF_LINE_PRODUCTS : "has occurrences"
+  SALES_2NF_PRODUCT_CATALOG ||--o{ SALES_2NF_LINE_PRODUCTS : "identifies"
+
+  SALES_CUSTOMERS ||--o{ SALES_ORDERS : "places"
+  SALES_CATEGORIES ||--o{ SALES_PRODUCTS : "classifies"
+  SALES_ORDERS ||--o{ SALES_ORDER_ITEMS : "has zero or more"
+  SALES_PRODUCTS ||--o{ SALES_ORDER_ITEMS : "is sold as"
+  SALES_SOURCE_LINE_REGISTRY ||--o| SALES_ORDER_ITEMS : "normalized"
+  SALES_SOURCE_LINE_REGISTRY ||--o| SALES_UNALLOCATED_ORDER_LINES : "quarantined"
+  SALES_ORDERS ||--o{ SALES_UNALLOCATED_ORDER_LINES : "may leave quarantined"
+
+  STAGING_FLAT_SALES {
+    bigint row_id PK
+    text org_id
+    text order_id
+    date order_date
+    text customer_name
+    text customer_email
+    text customer_city
+    text product_name
+    text product_category
+    numeric unit_price
+    integer quantity
+  }
+
+  STAGING_SALES_LINES {
+    text org_id PK
+    bigint line_id PK
+    text order_id
+    date order_date
+    text customer_name
+    text customer_email
+    text customer_city
+    numeric unit_price
+    integer quantity
+  }
+
+  STAGING_SALES_LINE_PRODUCTS {
+    text org_id PK, FK
+    bigint line_id PK, FK
+    integer product_index PK
+    text product_name
+    text product_category
+  }
+
+  SALES_2NF_ORDER_HEADERS {
+    text org_id PK
+    text order_id PK
+    date order_date
+    text customer_name
+    text customer_email
+    text customer_city
+  }
+
+  SALES_2NF_ORDER_LINES {
+    text org_id PK
+    text order_id PK, FK
+    bigint source_line_id PK, FK
+    integer quantity
+    numeric unit_price
+  }
+
+  SALES_2NF_PRODUCT_CATALOG {
+    text org_id PK
+    text product_key PK
+    text display_name
+    text product_category
+  }
+
+  SALES_2NF_LINE_PRODUCTS {
+    text org_id PK
+    text order_id PK, FK
+    bigint source_line_id PK, FK
+    integer product_index PK
+    text product_key FK
+  }
+
+  SALES_CUSTOMERS {
+    text org_id PK
+    bigint customer_id PK
+    text email_key UK
+    text display_name
+    text city
+  }
+
+  SALES_CATEGORIES {
+    text org_id PK
+    bigint category_id PK
+    text name_key UK
+    text display_name
+  }
+
+  SALES_PRODUCTS {
+    text org_id PK
+    bigint product_id PK
+    text name_key UK
+    text display_name
+    bigint category_id FK
+  }
+
+  SALES_ORDERS {
+    text org_id PK
+    text order_id PK
+    date order_date
+    bigint customer_id FK
+  }
+
+  SALES_SOURCE_LINE_REGISTRY {
+    text org_id PK
+    bigint source_line_id PK
+    text disposition
+  }
+
+  SALES_ORDER_ITEMS {
+    text org_id PK
+    text order_id PK, FK
+    bigint source_line_id PK, FK
+    bigint product_id FK
+    integer quantity
+    numeric unit_price
+    text disposition
+  }
+
+  SALES_UNALLOCATED_ORDER_LINES {
+    text org_id PK
+    bigint source_line_id PK, FK
+    text order_id FK
+    text reason
+    text disposition
+    timestamptz quarantined_at
+  }
+```
+
+`staging.flat_sales` has no declared foreign key; migration `0002` copies it into `sales_lines`, pairing products and categories by position. Every relationship above carries `org_id` on both sides.
+
+## Deploying and seeding this step
+
+Before deploying, set your Worker's public origin in PowerShell. Production requires this value (the deploy stops with a configuration error without it); local development defaults to `http://localhost:8787`.
+
+```powershell
+$env:BETTER_AUTH_URL = "https://<your-worker>.<your-subdomain>.workers.dev"
+npm run deploy
+```
+
+After deployment, seed the demo sales data into your own company. `--url` is required: there is no default Worker.
+
+```powershell
+# Preview only (the default)
+node scripts/seed-demo-sales.ts --url https://<your-worker>.<your-subdomain>.workers.dev/mcp
+
+# Confirmed seed; you must be an admin of your company
+node scripts/seed-demo-sales.ts --url https://<your-worker>.<your-subdomain>.workers.dev/mcp --confirm
+
+# Force a preview even if --confirm is also present
+node scripts/seed-demo-sales.ts --url https://<your-worker>.<your-subdomain>.workers.dev/mcp --dry-run
+```

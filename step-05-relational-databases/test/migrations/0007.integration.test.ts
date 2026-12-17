@@ -279,7 +279,6 @@ describe.skip("0007 identity review projections against the Neon test branch", (
     await insertStagingLine(orgId, lineId);
     const sourceId = await insertCustomerSource(orgId, lineId);
     const key = await insertReservation(orgId, "confirm_same");
-    await finalizeReservation(orgId, key);
     const decisionId = await insertDecision({
       orgId,
       caseId,
@@ -294,6 +293,7 @@ describe.skip("0007 identity review projections against the Neon test branch", (
       sourceId,
       targetCustomerId: customerId,
     });
+    await finalizeReservation(orgId, key);
     return { caseId, customerId, sourceId, decisionId };
   }
 
@@ -371,7 +371,10 @@ describe.skip("0007 identity review projections against the Neon test branch", (
 
       await expectFailureInSavepoint(
         () => insertCaseState({ orgId, caseId, status: "superseded" }),
-        { code: "23514", constraint: "review_case_state_status_check" },
+        // An unknown status with a NULL effective decision violates both the
+        // status and the effective CHECK constraints, and PostgreSQL does not
+        // guarantee which violated CHECK is reported. Assert only the SQLSTATE.
+        { code: "23514" },
       );
       await expectFailureInSavepoint(
         () => insertCaseState({ orgId, caseId, version: -1 }),
@@ -424,7 +427,6 @@ describe.skip("0007 identity review projections against the Neon test branch", (
       const caseA = await insertCase(orgId);
       const caseB = await insertCase(orgId);
       const key = await insertReservation(orgId, "no_merge");
-      await finalizeReservation(orgId, key);
       const decision = await insertDecision({
         orgId,
         caseId: caseA,
@@ -436,6 +438,7 @@ describe.skip("0007 identity review projections against the Neon test branch", (
          VALUES ($1, $2, $3)`,
         [orgId, decision, caseA],
       );
+      await finalizeReservation(orgId, key);
 
       await expectFailureInSavepoint(
         () =>
@@ -581,7 +584,6 @@ describe.skip("0007 identity review projections against the Neon test branch", (
       await insertStagingLine(orgId, lineId);
       const sourceId = await insertCustomerSource(orgId, lineId);
       const key = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, key);
       const decisionId = await insertDecision({
         orgId,
         caseId,
@@ -596,9 +598,10 @@ describe.skip("0007 identity review projections against the Neon test branch", (
         sourceId,
         targetCustomerId: customerId,
       });
+      await finalizeReservation(orgId, key);
 
       await client.query(
-        "SET CONSTRAINTS customer_resolutions_active_customer_fk IMMEDIATE",
+        "SET CONSTRAINTS identity.customer_resolutions_active_customer_fk IMMEDIATE",
       );
       await expect(
         client.query(
@@ -770,13 +773,19 @@ describe.skip("0007 identity review projections against the Neon test branch", (
       );
 
       const emptyChild = await insertCase(orgId, parent);
+      // A fresh source keeps (org_id, decision_id, source_id) unique, so the
+      // primary key cannot mask the child-source foreign key under test. The
+      // empty child case does not contain this source.
+      const freshLineId = -Math.floor(Date.now() * 1_000) - 52;
+      await insertStagingLine(orgId, freshLineId);
+      const freshSource = await insertCustomerSource(orgId, freshLineId);
       await expectFailureInSavepoint(
         () =>
           client.query(
             `INSERT INTO identity.review_decision_residuals
                (org_id, decision_id, source_id, child_case_id)
              VALUES ($1, $2, $3, $4)`,
-            [orgId, decision, source, emptyChild],
+            [orgId, decision, freshSource, emptyChild],
           ),
         {
           code: "23503",
@@ -907,11 +916,11 @@ describe.skip("0007 identity review projections against the Neon test branch", (
          c.conrelid::regclass::text AS child_table,
          c.conname AS constraint_name,
          c.confrelid::regclass::text AS parent_table,
-         (SELECT array_agg(a.attname ORDER BY k.ord)
+         (SELECT array_agg(a.attname::text ORDER BY k.ord)
             FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord)
             JOIN pg_attribute a
               ON a.attrelid = c.conrelid AND a.attnum = k.attnum) AS child_columns,
-         (SELECT array_agg(a.attname ORDER BY k.ord)
+         (SELECT array_agg(a.attname::text ORDER BY k.ord)
             FROM unnest(c.confkey) WITH ORDINALITY AS k(attnum, ord)
             JOIN pg_attribute a
               ON a.attrelid = c.confrelid AND a.attnum = k.attnum) AS parent_columns

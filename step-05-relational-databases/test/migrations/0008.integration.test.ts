@@ -161,6 +161,15 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     return key;
   }
 
+  async function finalizeReservation(orgId: string, key: string): Promise<void> {
+    await client.query(
+      `UPDATE identity.idempotency_keys
+       SET status = 'succeeded', completed_at = now()
+       WHERE org_id = $1 AND key_digest = $2`,
+      [orgId, key],
+    );
+  }
+
   async function insertDecision(input: {
     orgId: string;
     caseId: string;
@@ -345,6 +354,12 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, caseId, decision],
       );
+      const lineId = -Math.floor(Date.now() * 1_000) - 41;
+      await insertStagingLine(orgId, lineId);
+      const source = await insertCustomerSource(orgId, lineId);
+      await insertCaseSource(orgId, caseId, source);
+      await insertOpenCaseSource(orgId, source, caseId);
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure("review_case_state_consistency", {
         code: "23514",
@@ -356,26 +371,55 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
   it("rejects a case state that still references a superseded decision", async () => {
     await withRollback(async () => {
       const orgId = `review-0008-superseded-state-${suffix}`;
-      const caseId = await insertCase(orgId);
+      const parent = await insertCase(orgId);
+      const holder = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId: parent });
+      await insertCaseState({ orgId, caseId: holder });
+      const lineId = -Math.floor(Date.now() * 1_000) - 43;
+      await insertStagingLine(orgId, lineId);
+      const source = await insertCustomerSource(orgId, lineId);
+      await insertCaseSource(orgId, holder, source);
+      await insertOpenCaseSource(orgId, source, holder);
+
       const firstKey = await insertReservation(orgId, "no_merge");
-      const first = await insertDecision({ orgId, caseId, type: "no_merge", key: firstKey });
-      await insertDecisionCase(orgId, first, caseId);
-      await insertCaseState({ orgId, caseId });
+      const first = await insertDecision({ orgId, caseId: parent, type: "no_merge", key: firstKey });
+      await insertDecisionCase(orgId, first, parent);
+      await insertDecisionCase(orgId, first, holder);
+      await insertDecisionSource({
+        orgId,
+        decisionId: first,
+        type: "no_merge",
+        sourceId: source,
+      });
+      await finalizeReservation(orgId, firstKey);
+
       await client.query(
         `UPDATE identity.review_case_state
          SET status = 'no_merge', effective_decision_id = $3
          WHERE org_id = $1 AND case_id = $2`,
-        [orgId, caseId, first],
+        [orgId, parent, first],
       );
+      // Flush while the first decision is not yet superseded, then defer again.
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await client.query("SET CONSTRAINTS ALL DEFERRED");
 
       const secondKey = await insertReservation(orgId, "correct_assignments");
-      await insertDecision({
+      const second = await insertDecision({
         orgId,
-        caseId,
+        caseId: parent,
         type: "correct_assignments",
         key: secondKey,
         supersedes: first,
       });
+      await insertDecisionCase(orgId, second, parent);
+      await insertDecisionCase(orgId, second, holder);
+      await insertDecisionSource({
+        orgId,
+        decisionId: second,
+        type: "correct_assignments",
+        sourceId: source,
+      });
+      await finalizeReservation(orgId, secondKey);
 
       await expectDeferredFailure("review_decision_supersession_projection", {
         code: "23514",
@@ -388,10 +432,13 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     await withRollback(async () => {
       const orgId = `review-0008-superseded-resolution-${suffix}`;
       const caseId = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId });
       const customer = await insertCustomer(orgId);
       const lineId = -Math.floor(Date.now() * 1_000) - 2;
       await insertStagingLine(orgId, lineId);
       const source = await insertCustomerSource(orgId, lineId);
+      await insertCaseSource(orgId, caseId, source);
+      await insertOpenCaseSource(orgId, source, caseId);
       const firstKey = await insertReservation(orgId, "confirm_same");
       const first = await insertDecision({
         orgId,
@@ -414,6 +461,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          VALUES ($1, $2, $3, $4)`,
         [orgId, source, customer, first],
       );
+      await finalizeReservation(orgId, firstKey);
 
       const secondKey = await insertReservation(orgId, "correct_assignments");
       await insertDecision({
@@ -423,6 +471,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
         key: secondKey,
         supersedes: first,
       });
+      await finalizeReservation(orgId, secondKey);
 
       await expectDeferredFailure("customer_resolutions_not_superseded", {
         code: "23514",
@@ -447,8 +496,29 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     await withRollback(async () => {
       const orgId = `review-0008-reservation-${suffix}`;
       const caseId = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId });
+      const lineId = -Math.floor(Date.now() * 1_000) - 40;
+      await insertStagingLine(orgId, lineId);
+      const source = await insertCustomerSource(orgId, lineId);
+      await insertCaseSource(orgId, caseId, source);
+      await insertOpenCaseSource(orgId, source, caseId);
       const key = await insertReservation(orgId, "no_merge");
-      await insertDecision({ orgId, caseId, type: "no_merge", key });
+      const decision = await insertDecision({ orgId, caseId, type: "no_merge", key });
+      await insertDecisionCase(orgId, decision, caseId);
+      await insertDecisionSource({
+        orgId,
+        decisionId: decision,
+        type: "no_merge",
+        sourceId: source,
+      });
+      // A rejected reservation is a valid final state (0006 CHECK and lifecycle
+      // trigger), so invariant #1 passes and #2 sees a non-succeeded status.
+      await client.query(
+        `UPDATE identity.idempotency_keys
+         SET status = 'rejected', reason_code = 'TEST_REJECTED', completed_at = now()
+         WHERE org_id = $1 AND key_digest = $2`,
+        [orgId, key],
+      );
 
       await expectDeferredFailure("review_decisions_reservation_succeeded", {
         code: "23514",
@@ -461,6 +531,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     await withRollback(async () => {
       const orgId = `review-0008-source-case-${suffix}`;
       const caseId = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId });
       const lineId = -Math.floor(Date.now() * 1_000) - 3;
       await insertStagingLine(orgId, lineId);
       const source = await insertCustomerSource(orgId, lineId);
@@ -473,6 +544,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
         type: "no_merge",
         sourceId: source,
       });
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure("review_decision_integrity", {
         code: "23514",
@@ -485,6 +557,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     await withRollback(async () => {
       const orgId = `review-0008-multi-target-${suffix}`;
       const caseId = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId });
       const customerA = await insertCustomer(orgId);
       const customerB = await insertCustomer(orgId);
       const lineOne = -Math.floor(Date.now() * 1_000) - 4;
@@ -495,6 +568,8 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
       const sourceTwo = await insertCustomerSource(orgId, lineTwo);
       await insertCaseSource(orgId, caseId, sourceOne);
       await insertCaseSource(orgId, caseId, sourceTwo);
+      await insertOpenCaseSource(orgId, sourceOne, caseId);
+      await insertOpenCaseSource(orgId, sourceTwo, caseId);
       const key = await insertReservation(orgId, "confirm_same");
       const decision = await insertDecision({
         orgId,
@@ -518,6 +593,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
         sourceId: sourceTwo,
         target: customerB,
       });
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure("review_decision_integrity", {
         code: "23514",
@@ -530,6 +606,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     await withRollback(async () => {
       const orgId = `review-0008-distinct-${suffix}`;
       const caseId = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId });
       const customer = await insertCustomer(orgId);
       const lineOne = -Math.floor(Date.now() * 1_000) - 10;
       const lineTwo = lineOne - 1;
@@ -539,6 +616,8 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
       const sourceTwo = await insertCustomerSource(orgId, lineTwo);
       await insertCaseSource(orgId, caseId, sourceOne);
       await insertCaseSource(orgId, caseId, sourceTwo);
+      await insertOpenCaseSource(orgId, sourceOne, caseId);
+      await insertOpenCaseSource(orgId, sourceTwo, caseId);
 
       const sameKey = await insertReservation(orgId, "confirm_same");
       const same = await insertDecision({
@@ -571,6 +650,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
           [orgId, sourceId, customer, same],
         );
       }
+      await finalizeReservation(orgId, sameKey);
 
       const distinctKey = await insertReservation(orgId, "confirm_distinct");
       const distinct = await insertDecision({
@@ -594,6 +674,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
         sourceId: sourceTwo,
         partition: 2,
       });
+      await finalizeReservation(orgId, distinctKey);
 
       await expectDeferredFailure("review_distinct_partitions", {
         code: "23514",
@@ -644,6 +725,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, parent, decision],
       );
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure(
         "review_partial_from_decisions, review_partial_from_decision_cases, review_partial_from_residuals, review_partial_from_case_state, review_partial_from_guard, review_partial_from_case_sources",
@@ -698,6 +780,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, parent, decision],
       );
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure(
         "review_partial_from_decisions, review_partial_from_decision_cases, review_partial_from_residuals, review_partial_from_case_state, review_partial_from_guard, review_partial_from_case_sources",
@@ -797,9 +880,12 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
     await withRollback(async () => {
       const orgId = `review-0008-late-decision-${suffix}`;
       const caseId = await insertCase(orgId);
+      await insertCaseState({ orgId, caseId });
       const lineId = -Math.floor(Date.now() * 1_000) - 20;
       await insertStagingLine(orgId, lineId);
       const source = await insertCustomerSource(orgId, lineId);
+      await insertCaseSource(orgId, caseId, source);
+      await insertOpenCaseSource(orgId, source, caseId);
       const key = await insertReservation(orgId, "no_merge");
       const decision = await insertDecision({ orgId, caseId, type: "no_merge", key });
       await insertDecisionCase(orgId, decision, caseId);
@@ -876,6 +962,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
         [orgId, parent],
       );
       await insertCaseState({ orgId, caseId: parent });
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure(
         "review_partial_from_decisions, review_partial_from_decision_cases, review_partial_from_residuals, review_partial_from_case_state, review_partial_from_guard, review_partial_from_case_sources",
@@ -901,6 +988,18 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
       const key = await insertReservation(orgId, "no_merge");
       const decision = await insertDecision({ orgId, caseId, type: "no_merge", key });
       await insertDecisionCase(orgId, decision, caseId);
+      await insertDecisionSource({
+        orgId,
+        decisionId: decision,
+        type: "no_merge",
+        sourceId: source,
+      });
+      await finalizeReservation(orgId, key);
+
+      // Flush while the case is still open, so only the later close is deferred.
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await client.query("SET CONSTRAINTS ALL DEFERRED");
+
       await client.query(
         `UPDATE identity.review_case_state
          SET status = 'no_merge', effective_decision_id = $3
@@ -969,6 +1068,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, parent, decision],
       );
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure(
         "review_partial_from_decisions, review_partial_from_decision_cases, review_partial_from_residuals, review_partial_from_case_state, review_partial_from_guard, review_partial_from_case_sources",
@@ -1032,6 +1132,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, parent, decision],
       );
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure(
         "review_partial_from_decisions, review_partial_from_decision_cases, review_partial_from_residuals, review_partial_from_case_state, review_partial_from_guard, review_partial_from_case_sources",
@@ -1114,6 +1215,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, parent, decision],
       );
+      await finalizeReservation(orgId, key);
 
       await client.query(
         "SET CONSTRAINTS ALL IMMEDIATE",
@@ -1169,6 +1271,7 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
          WHERE org_id = $1 AND case_id = $2`,
         [orgId, parent, decision],
       );
+      await finalizeReservation(orgId, key);
 
       await expectDeferredFailure(
         "review_partial_from_decisions, review_partial_from_decision_cases, review_partial_from_residuals, review_partial_from_case_state, review_partial_from_guard, review_partial_from_case_sources",
@@ -1226,19 +1329,44 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
       await insertCaseSource(orgA, caseA, sourceA);
       await insertCaseState({ orgId: orgA, caseId: caseA });
       await insertOpenCaseSource(orgA, sourceA, caseA);
-      // Invalid in org B only: the guard's case has no state row.
+      // Org B starts valid too; it is closed below so only its guard is invalid.
       await insertCaseSource(orgB, caseB, sourceB);
+      await insertCaseState({ orgId: orgB, caseId: caseB });
       await insertOpenCaseSource(orgB, sourceB, caseB);
 
-      // A valid operation on org A forces only the case-state guard event.
+      const keyB = await insertReservation(orgB, "no_merge");
+      const decisionB = await insertDecision({
+        orgId: orgB,
+        caseId: caseB,
+        type: "no_merge",
+        key: keyB,
+      });
+      await insertDecisionCase(orgB, decisionB, caseB);
+      await insertDecisionSource({
+        orgId: orgB,
+        decisionId: decisionB,
+        type: "no_merge",
+        sourceId: sourceB,
+      });
+      await finalizeReservation(orgB, keyB);
+
+      // A valid operation on org A, then a flush while both cases are open.
       await client.query(
         `UPDATE identity.review_case_state SET version = version + 1
          WHERE org_id = $1 AND case_id = $2`,
         [orgA, caseA],
       );
       await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await client.query("SET CONSTRAINTS ALL DEFERRED");
 
-      // The queued org B guard insert is still rejected.
+      // Closing org B's case leaves its guard row without an open case.
+      await client.query(
+        `UPDATE identity.review_case_state
+         SET status = 'no_merge', effective_decision_id = $3
+         WHERE org_id = $1 AND case_id = $2`,
+        [orgB, caseB, decisionB],
+      );
+
       await expectDeferredFailure("review_guard_from_guard", {
         code: "23514",
         message: expect.stringContaining("does not match"),
@@ -1263,10 +1391,11 @@ describe.skip("0008 identity review integrity against the Neon test branch", () 
       await insertCaseState({ orgId: orgA, caseId: caseA });
       await insertCaseState({ orgId: orgB, caseId: caseB });
 
-      // Check the two valid inserts now, so only the later update is deferred.
-      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      // Insert the two valid guards, then check them now so only the later
+      // update is deferred.
       await insertOpenCaseSource(orgA, sourceA, caseA);
       await insertOpenCaseSource(orgB, sourceB, caseB);
+      await client.query("SET CONSTRAINTS ALL IMMEDIATE");
       await client.query("SET CONSTRAINTS ALL DEFERRED");
 
       // Free B's key, then move A's guard to B. A is left without a guard.

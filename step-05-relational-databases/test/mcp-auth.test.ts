@@ -222,26 +222,30 @@ describe("task 5: MCP bearer authentication", () => {
     });
   });
 
-  it("keeps the notes tools working for an authenticated caller", async () => {
+  it("exposes the sales tools instead of the notes tools", async () => {
     const token = await mintAccessToken(fixture);
 
-    const created = await post(token, "tools/call", {
-      name: "create_note",
-      arguments: { title: "Authenticated note", text: "Written through a checked token." },
-    });
-    const createdBody = await readJson(created);
-    const id = String(createdBody.result?.structuredContent?.id ?? "");
-    expect(id).not.toBe("");
+    const response = await post(token, "tools/list");
+    expect(response.status).toBe(200);
 
-    const read = await post(token, "tools/call", { name: "get_note", arguments: { id } });
-    const readBody = await readJson(read);
-    expect(readBody.result?.structuredContent?.text).toBe(
-      "Written through a checked token.",
+    const body = await readJson(response);
+    const names = ((body.result?.tools ?? []) as Array<{ name?: string }>).map(
+      (tool) => tool.name,
     );
 
-    const removed = await post(token, "tools/call", { name: "delete_note", arguments: { id } });
-    const removedBody = await readJson(removed);
-    expect(removedBody.result?.structuredContent?.deleted).toBe(true);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "describe_schema",
+        "answer_business_question",
+        "compare_designs",
+        "whoami",
+        "list_company_members",
+      ]),
+    );
+    expect(names).not.toContain("list_notes");
+    expect(names).not.toContain("get_note");
+    expect(names).not.toContain("create_note");
+    expect(names).not.toContain("delete_note");
   });
 
   it("includes one member's details in the text content", async () => {

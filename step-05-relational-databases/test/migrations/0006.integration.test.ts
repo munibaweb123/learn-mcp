@@ -478,7 +478,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       const sourceTwo = await insertCustomerSource(orgId, lineTwo);
 
       const firstKey = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, firstKey, "succeeded");
       const first = await insertDecision({
         orgId,
         caseId,
@@ -501,12 +500,12 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         targetCustomerId: customerId,
       });
       await insertDecisionCase(orgId, first, caseId);
+      await finalizeReservation(orgId, firstKey, "succeeded");
 
       const correctionKey = await insertReservation(
         orgId,
         "correct_assignments",
       );
-      await finalizeReservation(orgId, correctionKey, "succeeded");
       const correction = await insertDecision({
         orgId,
         caseId,
@@ -528,6 +527,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         targetCustomerId: customerId,
       });
       await insertDecisionCase(orgId, correction, caseId);
+      await finalizeReservation(orgId, correctionKey, "succeeded");
 
       const result = await client.query(
         `SELECT source_id::text AS source_id, target_customer_id::text AS target
@@ -553,7 +553,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       const caseA = await insertCase(orgA);
       const caseB = await insertCase(orgB);
       const key = await insertReservation(orgA, "no_merge");
-      await finalizeReservation(orgA, key, "succeeded");
       const decision = await insertDecision({
         orgId: orgA,
         caseId: caseA,
@@ -576,6 +575,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         () => insertDecisionCase(orgA, decision, caseB),
         { code: "23503", constraint: "review_decision_cases_case_fk" },
       );
+      await finalizeReservation(orgA, key, "succeeded");
     });
   });
 
@@ -654,7 +654,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       await insertStagingLine(orgId, lineId);
       const source = await insertCustomerSource(orgId, lineId);
       const key = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, key, "succeeded");
       const decision = await insertDecision({
         orgId,
         caseId,
@@ -669,6 +668,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         sourceId: source,
         targetCustomerId: customerA,
       });
+      await finalizeReservation(orgId, key, "succeeded");
 
       // Changing to another valid customer passes every payload rule, so only
       // the append-only trigger can reject it.
@@ -701,7 +701,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       const caseOne = await insertCase(orgId);
       const caseTwo = await insertCase(orgId);
       const key = await insertReservation(orgId, "no_merge");
-      await finalizeReservation(orgId, key, "succeeded");
       const decision = await insertDecision({
         orgId,
         caseId: caseOne,
@@ -709,6 +708,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         keyDigest: key,
       });
       await insertDecisionCase(orgId, decision, caseOne);
+      await finalizeReservation(orgId, key, "succeeded");
 
       await expectFailureInSavepoint(
         () =>
@@ -741,7 +741,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       await insertStagingLine(orgId, lineId);
       const source = await insertCustomerSource(orgId, lineId);
       const key = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, key, "succeeded");
       const decision = await insertDecision({
         orgId,
         caseId,
@@ -757,6 +756,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         sourceId: source,
         targetCustomerId: customerId,
       });
+      await finalizeReservation(orgId, key, "succeeded");
 
       const result = await client.query(
         `SELECT entity_type, target_customer_id::text AS target
@@ -786,7 +786,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       );
       const productSource = await insertProductSource(orgId, lineId, 1);
       const key = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, key, "succeeded");
       const decision = await insertDecision({
         orgId,
         caseId,
@@ -795,18 +794,18 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         targetCustomerId: customerId,
       });
 
-      await expect(
-        insertDecisionSource({
-          orgId,
-          decisionId: decision,
-          type: "confirm_same",
-          sourceId: productSource,
-          targetCustomerId: customerId,
-        }),
-      ).rejects.toMatchObject({
-        code: "23503",
-        constraint: "review_decision_sources_customer_source_fk",
-      });
+      await expectFailureInSavepoint(
+        () =>
+          insertDecisionSource({
+            orgId,
+            decisionId: decision,
+            type: "confirm_same",
+            sourceId: productSource,
+            targetCustomerId: customerId,
+          }),
+        { code: "23503", constraint: "review_decision_sources_customer_source_fk" },
+      );
+      await finalizeReservation(orgId, key, "succeeded");
     });
   });
 
@@ -816,7 +815,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       const caseId = await insertCase(orgId);
       const customerId = await insertCustomer(orgId);
       const key = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, key, "succeeded");
       const decision = await insertDecision({
         orgId,
         caseId,
@@ -825,18 +823,18 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
         targetCustomerId: customerId,
       });
 
-      await expect(
-        insertDecisionSource({
-          orgId,
-          decisionId: decision,
-          type: "confirm_same",
-          sourceId: "-1",
-          targetCustomerId: customerId,
-        }),
-      ).rejects.toMatchObject({
-        code: "23503",
-        constraint: "review_decision_sources_customer_source_fk",
-      });
+      await expectFailureInSavepoint(
+        () =>
+          insertDecisionSource({
+            orgId,
+            decisionId: decision,
+            type: "confirm_same",
+            sourceId: "-1",
+            targetCustomerId: customerId,
+          }),
+        { code: "23503", constraint: "review_decision_sources_customer_source_fk" },
+      );
+      await finalizeReservation(orgId, key, "succeeded");
     });
   });
 
@@ -849,7 +847,6 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
       await insertStagingLine(orgId, lineId);
       const source = await insertCustomerSource(orgId, lineId);
       const key = await insertReservation(orgId, "confirm_same");
-      await finalizeReservation(orgId, key, "succeeded");
       const decision = await insertDecision({
         orgId,
         caseId,
@@ -884,6 +881,7 @@ describe.skip("0006 identity review decisions against the Neon test branch", () 
           constraint: "review_decision_sources_entity_type_check",
         },
       );
+      await finalizeReservation(orgId, key, "succeeded");
     });
   });
 

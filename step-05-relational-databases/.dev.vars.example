@@ -5,6 +5,7 @@
 #   openssl rand -base64 32
 BETTER_AUTH_SECRET=replace-with-a-long-random-value
 
-# The local development origin. Production sets BETTER_AUTH_URL in
-# cloudflare.config.ts to the Worker's public workers.dev origin.
+# Local development origin, used by `npm run dev`.
+# A deployed environment must set BETTER_AUTH_URL to the Worker's real public
+# origin in the shell before `npm run deploy`; production requires it.
 BETTER_AUTH_URL=http://localhost:8787
