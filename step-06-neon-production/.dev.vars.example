@@ -1,0 +1,11 @@
+# Copy this file to .dev.vars for local development and replace the placeholder.
+# .dev.vars is git-ignored; never commit a real secret.
+
+# Generate a long random value, for example with:
+#   openssl rand -base64 32
+BETTER_AUTH_SECRET=<generate-a-local-secret>
+
+# Local development origin, used by `npm run dev`.
+# A deployed environment must set BETTER_AUTH_URL to the Worker's real public
+# origin in the shell before `npm run deploy`; production requires it.
+BETTER_AUTH_URL=http://localhost:8787

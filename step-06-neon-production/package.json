@@ -1,0 +1,40 @@
+{
+  "name": "learn-mcp-step-06",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:migrations": "vitest run --config vitest.migrations.config.ts",
+    "test:migrations:db": "node --env-file-if-exists=.env.migrations node_modules/vitest/vitest.mjs run --config vitest.migrations.config.ts test/migrations/1nf.integration.test.ts test/migrations/0003.integration.test.ts",
+    "db:migrate:dry": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target development --dry-run",
+    "db:migrate:test": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target test",
+    "db:migrate:dev": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target development --yes",
+    "db:migrate:prod:dry": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target production --dry-run",
+    "db:migrate:prod": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target production --yes --confirm-production"
+  },
+  "dependencies": {
+    "@better-auth/cimd": "1.7.30",
+    "@better-auth/mcp": "1.7.30",
+    "@modelcontextprotocol/server": "2.4.0",
+    "agents": "0.35.1",
+    "better-auth": "1.7.30",
+    "pg": "^8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0",
+    "@cloudflare/vitest-plugin": "1.11.0",
+    "@types/node": "26.6.11",
+    "@types/pg": "^8.23.1",
+    "cf": "^1.1.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
+  }
+}

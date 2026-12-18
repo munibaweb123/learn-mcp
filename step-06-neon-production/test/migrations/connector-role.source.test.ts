@@ -1,0 +1,136 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+/**
+ * Source-level checks for 0023. It parses the migration's actual statements
+ * (attributes, grant entries) instead of only searching for keywords.
+ */
+
+const ROOT = path.resolve(import.meta.dirname, "../..");
+const DIR = path.join(ROOT, "db/migrations");
+const files = readdirSync(DIR)
+  .filter((name) => name.endsWith(".sql"))
+  .sort();
+const read = (name: string) => readFileSync(path.join(DIR, name), "utf8");
+
+const migration = read("0023_mcp_connector_role.sql");
+const sql = migration.replace(/--[^\n]*/g, "");
+
+const EXPECTED_GRANTS = new Set([
+  "USAGE SCHEMA SALES",
+  "USAGE SCHEMA SALES_2NF",
+  "SELECT sales.customers",
+  "SELECT sales.categories",
+  "SELECT sales.products",
+  "SELECT sales.orders",
+  "SELECT sales.order_items",
+  "SELECT sales.source_line_registry",
+  "SELECT sales.unallocated_order_lines",
+  "SELECT sales_2nf.order_lines",
+  "SELECT sales_2nf.line_products",
+]);
+
+function parsedGrants(): Set<string> {
+  const grants = new Set<string>();
+  const pattern = /GRANT\s+([A-Z]+)\s+ON\s+([^;]+?)\s+TO\s+mcp_connector;/g;
+  for (const match of sql.matchAll(pattern)) {
+    const privilege = match[1] as string;
+    const objects = (match[2] as string).trim();
+    if (objects.toUpperCase().startsWith("SCHEMA ")) {
+      grants.add(`${privilege} ${objects.toUpperCase()}`);
+      continue;
+    }
+    for (const object of objects.split(",").map((part) => part.trim()).filter(Boolean)) {
+      grants.add(`${privilege} ${object}`);
+    }
+  }
+  return grants;
+}
+
+describe("0023 mcp_connector role", () => {
+  it("is the migration right after 0022", () => {
+    expect(files.at(-1)).toBe("0023_mcp_connector_role.sql");
+  });
+
+  it("creates the role with exactly the intended attributes", () => {
+    const statement = sql.match(/CREATE ROLE\s+mcp_connector\s+([^;']+)/i)?.[1] ?? "";
+    const attributes = new Set(
+      statement.trim().split(/\s+/).map((attribute) => attribute.toUpperCase()),
+    );
+
+    expect(attributes).toEqual(
+      new Set([
+        "LOGIN",
+        "NOSUPERUSER",
+        "NOBYPASSRLS",
+        "NOCREATEDB",
+        "NOCREATEROLE",
+        "NOREPLICATION",
+      ]),
+    );
+  });
+
+  it("grants exactly the privileges of the current Worker SQL", () => {
+    expect(parsedGrants()).toEqual(EXPECTED_GRANTS);
+  });
+
+  it("grants nothing beyond SELECT and schema USAGE", () => {
+    for (const entry of parsedGrants()) {
+      expect(entry.startsWith("SELECT ") || entry.startsWith("USAGE SCHEMA ")).toBe(true);
+    }
+  });
+
+  it("has no blanket, write, DDL or ledger privileges", () => {
+    expect(sql).not.toMatch(/\bALL\b/);
+    for (const forbidden of ["INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER", "CREATE", "CONNECT", "TEMPORARY"]) {
+      expect(sql).not.toMatch(new RegExp(`GRANT\\s+${forbidden}\\b`, "i"));
+    }
+    expect(sql).not.toContain("schema_migrations");
+  });
+
+  it("has no role membership, ownership or password", () => {
+    expect(sql).not.toMatch(/neon_superuser|neon_service|cloud_admin/i);
+    expect(sql).not.toMatch(/OWNER TO/i);
+    expect(sql).not.toMatch(/PASSWORD/i);
+    expect(sql).not.toMatch(/WITH\s+ADMIN\s+OPTION/i);
+    expect(sql).not.toMatch(/SET\s+ROLE/i);
+    // Every "TO mcp_connector" belongs to a parsed object grant.
+    const targets = [...sql.matchAll(/TO\s+mcp_connector/g)].length;
+    expect(targets).toBe([...sql.matchAll(/GRANT\s+[A-Z]+\s+ON\s+[^;]+?TO\s+mcp_connector;/g)].length);
+  });
+
+  it("leaves migrations 0001-0022 in place", () => {
+    expect(files.filter((name) => Number(name.slice(0, 4)) <= 22)).toHaveLength(22);
+  });
+});
+
+describe("current Worker surface", () => {
+  it("registers only read-only and auth tools", () => {
+    const server = readFileSync(path.join(ROOT, "src/server.ts"), "utf8");
+    const names = [...server.matchAll(/registerTool\(\s*\n?\s*"([a-z_]+)"/g)].map(
+      (match) => match[1],
+    );
+
+    expect(names.sort()).toEqual(
+      [
+        "answer_business_question",
+        "compare_designs",
+        "describe_schema",
+        "list_company_members",
+        "whoami",
+      ].sort(),
+    );
+    expect(names.some((name) => /create|insert|update|delete|seed/.test(name))).toBe(false);
+  });
+
+  it("exposes no write method on the sales store", () => {
+    const store = readFileSync(path.join(ROOT, "src/sales-store.ts"), "utf8");
+    const block = store.match(/export type SalesStore = \{([\s\S]*?)\n\};/)?.[1] ?? "";
+    const methods = [...block.matchAll(/^\s{2}([a-zA-Z]+)\(/gm)].map((match) => match[1]);
+
+    expect(methods.sort()).toEqual(
+      ["answerBusinessQuestion", "compareDesigns", "describeSchema"].sort(),
+    );
+  });
+});
