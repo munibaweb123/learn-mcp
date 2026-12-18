@@ -329,3 +329,29 @@ node scripts/seed-demo-sales.ts --url https://<your-worker>.<your-subdomain>.wor
 # Force a preview even if --confirm is also present
 node scripts/seed-demo-sales.ts --url https://<your-worker>.<your-subdomain>.workers.dev/mcp --dry-run
 ```
+
+## Step 05 Learning Reflection
+
+### What I Learned
+
+In Step 05 I learned how the same sales facts become clearer at each normal form. In 1NF every cell holds one value, so I split the flat sheet into sales lines and the products on each line. In 2NF I attached each fact to the key it really describes: an order header, an order line, a product occurrence and a product catalog entry. In 3NF I removed the remaining transitive dependencies, so customers, categories, products and orders are stored once and order items hold the sale itself.
+
+Along the way I learned how tables relate: a primary key identifies a row, and a foreign key points at a row in another table. Because every table is owned by a company, most keys are composite - they include `org_id` alongside the business key - so a row can never point at another company's row even by accident. That is multi-tenant isolation at the data level, and it complements the authorization the MCP server already does when it resolves my company from my signed-in token.
+
+I also learned how transactions protect a change: work happens completely or not at all, and a read-only transaction lets me inspect production without any risk of writing. Finally, I saw how MCP tools can answer business questions through fixed SQL strings - the model chooses a question, never writes SQL - which keeps the queries reviewable and safe.
+
+One detail I want to remember: `sales.order_items.unit_price` is kept on purpose. It is the price the customer paid at the time of sale, not the product's current price, so it is a deliberate exception to 3NF rather than a mistake.
+
+### What Was Difficult and How I Solved It
+
+The hardest part was keeping exact consistency between staging sales lines and their 2NF product occurrences. The two layers look like copies, but a count agreeing is not enough: a product could be renamed, swapped or duplicated while the total stayed the same, so I needed a comparison of the actual occurrence sets - line, product index and normalized product key - in both directions.
+
+I solved it by leaning on the database instead of trusting the code that writes it. Constraints (primary, unique and foreign keys) reject duplicates and orphans; the source-line disposition rules require exactly one outcome per line - a normalized item for a single-product line, or a quarantine row for a multi-product line, never both; and reconciliation queries compare staging, 2NF and 3NF row by row, so missing, duplicated, orphaned or mismatched records surface as a non-zero count. Running those checks read-only against production is what let me confirm the seed rather than assume it.
+
+### What I Will Learn Next
+
+Next I want to learn PostgreSQL Row-Level Security (RLS). Today the application decides which company's rows a query may touch, but RLS moves that rule into the database itself: a policy can make one company's rows the only ones a connection can even see. Learning it will show me how database-level tenant protection complements application-level authorization, so a single mistake in the application cannot leak another company's data.
+
+### Final Outcome
+
+I deployed the Step 05 MCP server to production and connected to it through MCP Inspector, where all six tools were visible. `describe_schema` returned 79 schema details covering tables, keys and indexes, and `answer_business_question` with `monthly_revenue` returned 12 rows for my authenticated company. I then ran a read-only production seed verification - the migration ledger and checksums, all 14 destination table counts, and the relationship and disposition integrity checks - and it passed with no discrepancies.
