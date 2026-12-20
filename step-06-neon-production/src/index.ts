@@ -4,6 +4,14 @@ import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
 import { createAuth, requireAuthSecret } from "./auth";
 import { forTenant, withPgClient } from "./db/client";
 import {
+  accountKey,
+  consumeSignInLimits,
+  consumeSignUpLimit,
+  ipKey,
+  normalizeClientIp,
+  type LimitDecision,
+} from "./login-rate-limit";
+import {
   mcpResource,
   protectMcpRequest,
   type McpFetchHandler,
@@ -84,6 +92,10 @@ const SESSION_MISMATCH_MESSAGE =
   "This consent request belongs to a different sign-in session. Start authorization again from the application.";
 const CSRF_FAILED_MESSAGE =
   "This form has expired or did not come from this server. Start again from the application.";
+// Generic on purpose: never names the email, the IP or whether the account exists.
+const RATE_LIMITED_MESSAGE = "Too many attempts. Wait a few minutes and try again.";
+const LIMITER_UNAVAILABLE_MESSAGE =
+  "Sign-in is temporarily unavailable. Try again shortly.";
 
 function escapeHtml(value: string): string {
   return value
@@ -108,10 +120,15 @@ ${body}
 }
 
 /** A generic failure page: it never repeats caller-supplied values or redirects. */
-function failurePage(status: 400 | 401 | 403, title: string, message: string): Response {
+function failurePage(
+  status: 400 | 401 | 403 | 429 | 503,
+  title: string,
+  message: string,
+  extraHeaders: Record<string, string> = {},
+): Response {
   return new Response(html(title, `<p>${escapeHtml(message)}</p>`), {
     status,
-    headers: HTML_HEADERS,
+    headers: { ...HTML_HEADERS, ...extraHeaders },
   });
 }
 
@@ -404,6 +421,7 @@ async function handleLoginPost(
   auth: Auth,
   secret: string,
   betterAuthUrl: string,
+  db: D1Database,
 ): Promise<Response> {
   const form = await request.formData();
   const oauthQuery = String(form.get("oauth_query") ?? "");
@@ -427,6 +445,40 @@ async function handleLoginPost(
       error: "Email and password are required.",
       email,
       cookie: csrf.cookie,
+    });
+  }
+
+  // `auth.api` calls skip Better Auth's HTTP rate limiter, so enforce our own
+  // limits before any credential is checked (C4.69-C4.72). Only the IP
+  // Cloudflare sets is trusted: a missing, malformed or multi-value header is
+  // refused rather than bucketed under a guess. Deliberate consequence:
+  // browser sign-in through `cf dev` is unavailable (Miniflare sends no
+  // cf-connecting-ip); the Vitest suite supplies the header itself.
+  const clientIp = normalizeClientIp(request.headers.get("cf-connecting-ip"));
+  if (!clientIp) {
+    return failurePage(503, "Sign-in unavailable", LIMITER_UNAVAILABLE_MESSAGE);
+  }
+
+  let decision: LimitDecision;
+  try {
+    decision = signup
+      ? await consumeSignUpLimit(db, await ipKey(secret, clientIp))
+      : await consumeSignInLimits(db, {
+          ip: await ipKey(secret, clientIp),
+          account: await accountKey(secret, email),
+        });
+  } catch (error) {
+    // Never authenticate when the limiter cannot decide.
+    console.error(
+      "[login] rate limiter unavailable:",
+      error instanceof Error ? error.message : "unknown error",
+    );
+    return failurePage(503, "Sign-in unavailable", LIMITER_UNAVAILABLE_MESSAGE);
+  }
+
+  if (!decision.allowed) {
+    return failurePage(429, "Too many attempts", RATE_LIMITED_MESSAGE, {
+      "retry-after": String(decision.retryAfter),
     });
   }
 
@@ -643,6 +695,7 @@ export function createWorkerFetch(
             authFactory(env),
             env.BETTER_AUTH_SECRET,
             env.BETTER_AUTH_URL,
+            env.AUTH_DB,
           )
         : handleLoginPage(request, env.BETTER_AUTH_SECRET);
     }

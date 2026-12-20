@@ -118,6 +118,8 @@ describe("task 5: login and consent runtime flow", () => {
         "content-type": "application/x-www-form-urlencoded",
         origin: AUTH_ORIGIN,
         cookie: loginCsrfCookie,
+        // The login limiter trusts only Cloudflare's client-IP header.
+        "cf-connecting-ip": "203.0.113.10",
       },
       body: formBody({
         oauth_query: loginFields.oauth_query ?? "",

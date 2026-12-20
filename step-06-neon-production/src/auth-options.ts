@@ -92,6 +92,11 @@ export function buildAuthOptions(
       enabled: true,
       storage: "database",
     },
+    advanced: {
+      // In Workers the client IP is in cf-connecting-ip, which the edge sets.
+      // Trusting x-forwarded-for instead would let a caller choose its bucket.
+      ipAddress: { ipAddressHeaders: ["cf-connecting-ip"] },
+    },
     databaseHooks: {
       user: {
         create: {
