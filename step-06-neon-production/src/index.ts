@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createMcpHandler } from "agents/mcp/server";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
-import { createAuth } from "./auth";
+import { createAuth, requireAuthSecret } from "./auth";
 import { forTenant, withPgClient } from "./db/client";
 import {
   mcpResource,
@@ -617,6 +617,10 @@ export function createWorkerFetch(
   protectMcp: ProtectMcp = defaultProtectMcp,
 ) {
   return (request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> => {
+    // Fail closed before any route uses the secret, including /login, which
+    // reads it without creating an auth instance. Never log the value.
+    requireAuthSecret(env.BETTER_AUTH_SECRET);
+
     const { pathname } = new URL(request.url);
 
     // mcp() serves the protected-resource metadata at the origin root, so the

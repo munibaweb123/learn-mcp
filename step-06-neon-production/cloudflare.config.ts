@@ -1,12 +1,12 @@
 import { bindings, defineConfig } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+import { resolveAuthUrl } from "./src/auth-url.ts";
 
-const LOCAL_AUTH_URL = "http://localhost:8787";
-
-// Replace with the Hyperdrive configuration ID from `cf hyperdrive create`.
-// It is clearly not a real resource, so it cannot be mistaken for one.
+// The approved Step 06 Hyperdrive configuration
+// (learn-mcp-step-06-hyperdrive). An environment that needs a different
+// config can still override it with HYPERDRIVE_ID.
 const HYPERDRIVE_ID =
-	process.env.HYPERDRIVE_ID ?? "REPLACE_WITH_YOUR_HYPERDRIVE_ID";
+	process.env.HYPERDRIVE_ID ?? "f2bc759677334e1da547f1eddca51f80";
 
 // Local development only. The real value comes from
 // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE (shell or .env,
@@ -20,16 +20,9 @@ const LOCAL_HYPERDRIVE_CONNECTION_STRING =
 export default defineConfig(({ mode }) => {
 	// Vite evaluates this config in "production" mode for a deploy build,
 	// "development" for cf dev, and "test" for the Vitest integration.
-	// `cf deploy` builds by default, so a real deployment must supply its own
-	// public origin instead of baking in someone else's workers.dev URL.
-	const configuredAuthUrl = process.env.BETTER_AUTH_URL?.trim();
-	if (mode === "production" && !configuredAuthUrl) {
-		throw new Error(
-			"BETTER_AUTH_URL is required for production deployment. Set it to your Worker's public origin, for example https://<worker>.<subdomain>.workers.dev",
-		);
-	}
-
-	const authUrl = configuredAuthUrl ?? LOCAL_AUTH_URL;
+	// Production requires a safe public HTTPS origin; local development keeps
+	// the http://localhost:8787 fallback (see src/auth-url.ts).
+	const authUrl = resolveAuthUrl(process.env.BETTER_AUTH_URL, mode === "production");
 
 	return {
 		worker: {
