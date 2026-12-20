@@ -45,7 +45,10 @@ export default defineConfig(({ mode }) => {
 					id: HYPERDRIVE_ID,
 					dev: { connectionString: LOCAL_HYPERDRIVE_CONNECTION_STRING },
 				}),
-				AUTH_DB: bindings.d1({ name: "learn-mcp-step-06-auth" }),
+				AUTH_DB: bindings.d1({
+					id: "c5363e02-a0f0-4705-95c9-b3325cace783",
+					name: "learn-mcp-step-06-auth",
+				}),
 			},
 		},
 	};
