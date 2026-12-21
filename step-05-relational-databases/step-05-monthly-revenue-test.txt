@@ -1,0 +1,66 @@
+{
+  "question": "monthly_revenue",
+  "rowCount": 12,
+  "rows": [
+    {
+      "month": "2026-01",
+      "revenue": "203600.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-02",
+      "revenue": "305400.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-03",
+      "revenue": "101800.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-04",
+      "revenue": "203600.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-05",
+      "revenue": "305400.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-06",
+      "revenue": "101800.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-07",
+      "revenue": "203600.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-08",
+      "revenue": "305400.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-09",
+      "revenue": "101800.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-10",
+      "revenue": "203600.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-11",
+      "revenue": "305400.00",
+      "orders_with_items": 20
+    },
+    {
+      "month": "2026-12",
+      "revenue": "101800.00",
+      "orders_with_items": 20
+    }
+  ]
+}

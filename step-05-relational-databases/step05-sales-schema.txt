@@ -1,0 +1,1345 @@
+{
+  "tables": [
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "position": 2,
+      "column_name": "category_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "position": 3,
+      "column_name": "name_key",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "position": 4,
+      "column_name": "display_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "position": 2,
+      "column_name": "customer_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "position": 3,
+      "column_name": "email_key",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "position": 4,
+      "column_name": "display_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "position": 5,
+      "column_name": "city",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 2,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 3,
+      "column_name": "source_line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 4,
+      "column_name": "product_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 5,
+      "column_name": "quantity",
+      "data_type": "integer",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 6,
+      "column_name": "unit_price",
+      "data_type": "numeric(12,2)",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "position": 7,
+      "column_name": "disposition",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "position": 2,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "position": 3,
+      "column_name": "order_date",
+      "data_type": "date",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "position": 4,
+      "column_name": "customer_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "position": 2,
+      "column_name": "product_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "position": 3,
+      "column_name": "name_key",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "position": 4,
+      "column_name": "display_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "position": 5,
+      "column_name": "category_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "position": 2,
+      "column_name": "source_line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "position": 3,
+      "column_name": "disposition",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "position": 2,
+      "column_name": "source_line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "position": 3,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "position": 4,
+      "column_name": "reason",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "position": 5,
+      "column_name": "disposition",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "position": 6,
+      "column_name": "quarantined_at",
+      "data_type": "timestamp with time zone",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "position": 2,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "position": 3,
+      "column_name": "source_line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "position": 4,
+      "column_name": "product_index",
+      "data_type": "integer",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "position": 5,
+      "column_name": "product_key",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "position": 2,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "position": 3,
+      "column_name": "order_date",
+      "data_type": "date",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "position": 4,
+      "column_name": "customer_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "position": 5,
+      "column_name": "customer_email",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "position": 6,
+      "column_name": "customer_city",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "position": 2,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "position": 3,
+      "column_name": "source_line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "position": 4,
+      "column_name": "quantity",
+      "data_type": "integer",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "position": 5,
+      "column_name": "unit_price",
+      "data_type": "numeric(12,2)",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "position": 2,
+      "column_name": "product_key",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "position": 3,
+      "column_name": "display_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "position": 4,
+      "column_name": "product_category",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 1,
+      "column_name": "row_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 2,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 3,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 4,
+      "column_name": "order_date",
+      "data_type": "date",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 5,
+      "column_name": "customer_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 6,
+      "column_name": "customer_email",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 7,
+      "column_name": "customer_city",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 8,
+      "column_name": "product_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 9,
+      "column_name": "product_category",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 10,
+      "column_name": "unit_price",
+      "data_type": "numeric(12,2)",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "position": 11,
+      "column_name": "quantity",
+      "data_type": "integer",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "position": 2,
+      "column_name": "line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "position": 3,
+      "column_name": "product_index",
+      "data_type": "integer",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "position": 4,
+      "column_name": "product_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "position": 5,
+      "column_name": "product_category",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 1,
+      "column_name": "org_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 2,
+      "column_name": "line_id",
+      "data_type": "bigint",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 3,
+      "column_name": "order_id",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 4,
+      "column_name": "order_date",
+      "data_type": "date",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 5,
+      "column_name": "customer_name",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 6,
+      "column_name": "customer_email",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 7,
+      "column_name": "customer_city",
+      "data_type": "text",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 8,
+      "column_name": "unit_price",
+      "data_type": "numeric(12,2)",
+      "not_null": true
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "position": 9,
+      "column_name": "quantity",
+      "data_type": "integer",
+      "not_null": true
+    }
+  ],
+  "constraints": [
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "constraint_name": "categories_display_name_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(display_name) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "constraint_name": "categories_name_key",
+      "constraint_type": "u",
+      "definition": "UNIQUE (org_id, name_key)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "constraint_name": "categories_name_key_check",
+      "constraint_type": "c",
+      "definition": "CHECK (((name_key <> ''::text) AND (name_key = lower(btrim(regexp_replace(name_key, '[[:space:]]+'::text, ' '::text, 'g'::text))))))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "constraint_name": "categories_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "constraint_name": "categories_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, category_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "constraint_name": "customers_city_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(city) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "constraint_name": "customers_display_name_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(display_name) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "constraint_name": "customers_email_key",
+      "constraint_type": "u",
+      "definition": "UNIQUE (org_id, email_key)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "constraint_name": "customers_email_key_check",
+      "constraint_type": "c",
+      "definition": "CHECK (((email_key <> ''::text) AND (email_key = lower(btrim(email_key))) AND (POSITION(('@'::text) IN (email_key)) > 1) AND (email_key !~ '[[:space:]]'::text)))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "constraint_name": "customers_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "constraint_name": "customers_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, customer_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_disposition",
+      "constraint_type": "t",
+      "definition": "TRIGGER DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_disposition_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((disposition = 'normalized'::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_order_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, order_id) REFERENCES sales.orders(org_id, order_id) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, order_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_product_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, product_id) REFERENCES sales.products(org_id, product_id) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_quantity_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((quantity > 0))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_registry_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, source_line_id, disposition) REFERENCES sales.source_line_registry(org_id, source_line_id, disposition) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_source_line_key",
+      "constraint_type": "u",
+      "definition": "UNIQUE (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "constraint_name": "order_items_unit_price_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((unit_price >= (0)::numeric))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "constraint_name": "orders_customer_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, customer_id) REFERENCES sales.customers(org_id, customer_id) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "constraint_name": "orders_order_id_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(order_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "constraint_name": "orders_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "constraint_name": "orders_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, order_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "constraint_name": "products_category_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, category_id) REFERENCES sales.categories(org_id, category_id) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "constraint_name": "products_display_name_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(display_name) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "constraint_name": "products_name_key",
+      "constraint_type": "u",
+      "definition": "UNIQUE (org_id, name_key)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "constraint_name": "products_name_key_check",
+      "constraint_type": "c",
+      "definition": "CHECK (((name_key <> ''::text) AND (name_key = lower(btrim(regexp_replace(name_key, '[[:space:]]+'::text, ' '::text, 'g'::text))))))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "constraint_name": "products_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "constraint_name": "products_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, product_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "constraint_name": "source_line_registry_disposition",
+      "constraint_type": "t",
+      "definition": "TRIGGER DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "constraint_name": "source_line_registry_disposition_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((disposition = ANY (ARRAY['normalized'::text, 'quarantined'::text])))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "constraint_name": "source_line_registry_disposition_key",
+      "constraint_type": "u",
+      "definition": "UNIQUE (org_id, source_line_id, disposition)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "constraint_name": "source_line_registry_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "constraint_name": "source_line_registry_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "constraint_name": "source_line_registry_source_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, source_line_id) REFERENCES staging.sales_lines(org_id, line_id) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_disposition",
+      "constraint_type": "t",
+      "definition": "TRIGGER DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_disposition_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((disposition = 'quarantined'::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_order_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, order_id) REFERENCES sales.orders(org_id, order_id) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_reason_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((reason = 'multi_product_line'::text))"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "constraint_name": "unallocated_order_lines_registry_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, source_line_id, disposition) REFERENCES sales.source_line_registry(org_id, source_line_id, disposition) ON DELETE RESTRICT"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "constraint_name": "line_products_catalog_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, product_key) REFERENCES sales_2nf.product_catalog(org_id, product_key)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "constraint_name": "line_products_line_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, order_id, source_line_id) REFERENCES sales_2nf.order_lines(org_id, order_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "constraint_name": "line_products_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, order_id, source_line_id, product_index)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "constraint_name": "line_products_product_index_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((product_index > 0))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "constraint_name": "line_products_product_key_check",
+      "constraint_type": "c",
+      "definition": "CHECK (((product_key <> ''::text) AND (product_key = lower(btrim(regexp_replace(product_key, '[[:space:]]+'::text, ' '::text, 'g'::text))))))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "constraint_name": "order_headers_customer_city_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(customer_city) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "constraint_name": "order_headers_customer_email_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(customer_email) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "constraint_name": "order_headers_customer_name_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(customer_name) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "constraint_name": "order_headers_order_id_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(order_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "constraint_name": "order_headers_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "constraint_name": "order_headers_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, order_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_disposition",
+      "constraint_type": "t",
+      "definition": "TRIGGER DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_order_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, order_id) REFERENCES sales_2nf.order_headers(org_id, order_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, order_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_quantity_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((quantity > 0))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_source_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, source_line_id) REFERENCES staging.sales_lines(org_id, line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_source_line_key",
+      "constraint_type": "u",
+      "definition": "UNIQUE (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "constraint_name": "order_lines_unit_price_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((unit_price >= (0)::numeric))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "constraint_name": "product_catalog_category_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(product_category) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "constraint_name": "product_catalog_display_name_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(display_name) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "constraint_name": "product_catalog_org_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(org_id) <> ''::text))"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "constraint_name": "product_catalog_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, product_key)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "constraint_name": "product_catalog_product_key_check",
+      "constraint_type": "c",
+      "definition": "CHECK (((product_key <> ''::text) AND (product_key = lower(btrim(regexp_replace(product_key, '[[:space:]]+'::text, ' '::text, 'g'::text))))))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "constraint_name": "flat_sales_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (row_id)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "constraint_name": "flat_sales_quantity_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((quantity > 0))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "constraint_name": "flat_sales_unit_price_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((unit_price >= (0)::numeric))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "constraint_name": "sales_line_products_parent_fk",
+      "constraint_type": "f",
+      "definition": "FOREIGN KEY (org_id, line_id) REFERENCES staging.sales_lines(org_id, line_id)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "constraint_name": "sales_line_products_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, line_id, product_index)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "constraint_name": "sales_line_products_product_category_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(product_category) <> ''::text))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "constraint_name": "sales_line_products_product_index_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((product_index > 0))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "constraint_name": "sales_line_products_product_name_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((btrim(product_name) <> ''::text))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "constraint_name": "staging_sales_line_products_disposition",
+      "constraint_type": "t",
+      "definition": "TRIGGER DEFERRABLE INITIALLY DEFERRED"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "constraint_name": "sales_lines_pkey",
+      "constraint_type": "p",
+      "definition": "PRIMARY KEY (org_id, line_id)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "constraint_name": "sales_lines_quantity_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((quantity > 0))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "constraint_name": "sales_lines_unit_price_check",
+      "constraint_type": "c",
+      "definition": "CHECK ((unit_price >= (0)::numeric))"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "constraint_name": "staging_sales_lines_disposition",
+      "constraint_type": "t",
+      "definition": "TRIGGER DEFERRABLE INITIALLY DEFERRED"
+    }
+  ],
+  "indexes": [
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "index_name": "categories_name_key",
+      "definition": "CREATE UNIQUE INDEX categories_name_key ON sales.categories USING btree (org_id, name_key)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "categories",
+      "index_name": "categories_pkey",
+      "definition": "CREATE UNIQUE INDEX categories_pkey ON sales.categories USING btree (org_id, category_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "index_name": "customers_email_key",
+      "definition": "CREATE UNIQUE INDEX customers_email_key ON sales.customers USING btree (org_id, email_key)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "customers",
+      "index_name": "customers_pkey",
+      "definition": "CREATE UNIQUE INDEX customers_pkey ON sales.customers USING btree (org_id, customer_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "index_name": "order_items_pkey",
+      "definition": "CREATE UNIQUE INDEX order_items_pkey ON sales.order_items USING btree (org_id, order_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "index_name": "order_items_product_idx",
+      "definition": "CREATE INDEX order_items_product_idx ON sales.order_items USING btree (org_id, product_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "order_items",
+      "index_name": "order_items_source_line_key",
+      "definition": "CREATE UNIQUE INDEX order_items_source_line_key ON sales.order_items USING btree (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "index_name": "orders_customer_idx",
+      "definition": "CREATE INDEX orders_customer_idx ON sales.orders USING btree (org_id, customer_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "orders",
+      "index_name": "orders_pkey",
+      "definition": "CREATE UNIQUE INDEX orders_pkey ON sales.orders USING btree (org_id, order_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "index_name": "products_category_idx",
+      "definition": "CREATE INDEX products_category_idx ON sales.products USING btree (org_id, category_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "index_name": "products_name_key",
+      "definition": "CREATE UNIQUE INDEX products_name_key ON sales.products USING btree (org_id, name_key)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "products",
+      "index_name": "products_pkey",
+      "definition": "CREATE UNIQUE INDEX products_pkey ON sales.products USING btree (org_id, product_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "index_name": "source_line_registry_disposition_key",
+      "definition": "CREATE UNIQUE INDEX source_line_registry_disposition_key ON sales.source_line_registry USING btree (org_id, source_line_id, disposition)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "source_line_registry",
+      "index_name": "source_line_registry_pkey",
+      "definition": "CREATE UNIQUE INDEX source_line_registry_pkey ON sales.source_line_registry USING btree (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "index_name": "unallocated_order_lines_order_idx",
+      "definition": "CREATE INDEX unallocated_order_lines_order_idx ON sales.unallocated_order_lines USING btree (org_id, order_id)"
+    },
+    {
+      "schema_name": "sales",
+      "table_name": "unallocated_order_lines",
+      "index_name": "unallocated_order_lines_pkey",
+      "definition": "CREATE UNIQUE INDEX unallocated_order_lines_pkey ON sales.unallocated_order_lines USING btree (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "line_products",
+      "index_name": "line_products_pkey",
+      "definition": "CREATE UNIQUE INDEX line_products_pkey ON sales_2nf.line_products USING btree (org_id, order_id, source_line_id, product_index)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_headers",
+      "index_name": "order_headers_pkey",
+      "definition": "CREATE UNIQUE INDEX order_headers_pkey ON sales_2nf.order_headers USING btree (org_id, order_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "index_name": "order_lines_pkey",
+      "definition": "CREATE UNIQUE INDEX order_lines_pkey ON sales_2nf.order_lines USING btree (org_id, order_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "order_lines",
+      "index_name": "order_lines_source_line_key",
+      "definition": "CREATE UNIQUE INDEX order_lines_source_line_key ON sales_2nf.order_lines USING btree (org_id, source_line_id)"
+    },
+    {
+      "schema_name": "sales_2nf",
+      "table_name": "product_catalog",
+      "index_name": "product_catalog_pkey",
+      "definition": "CREATE UNIQUE INDEX product_catalog_pkey ON sales_2nf.product_catalog USING btree (org_id, product_key)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "flat_sales",
+      "index_name": "flat_sales_pkey",
+      "definition": "CREATE UNIQUE INDEX flat_sales_pkey ON staging.flat_sales USING btree (row_id)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_line_products",
+      "index_name": "sales_line_products_pkey",
+      "definition": "CREATE UNIQUE INDEX sales_line_products_pkey ON staging.sales_line_products USING btree (org_id, line_id, product_index)"
+    },
+    {
+      "schema_name": "staging",
+      "table_name": "sales_lines",
+      "index_name": "sales_lines_pkey",
+      "definition": "CREATE UNIQUE INDEX sales_lines_pkey ON staging.sales_lines USING btree (org_id, line_id)"
+    }
+  ],
+  "note": "Structure only: schemas sales, sales_2nf and staging, no business rows. sales.order_items keeps unit_price as the historical sale price, a deliberate exception to 3NF."
+}
