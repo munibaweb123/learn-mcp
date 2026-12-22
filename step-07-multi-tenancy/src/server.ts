@@ -9,6 +9,7 @@ import { SALES_QUESTIONS, salesQuestionTitle, type SalesStore } from "./sales-st
 import type { SettingsCache } from "./settings-cache";
 import { parseMembershipRoles } from "./tenant";
 import type {
+  CompanyMembership,
   OrganizationMember,
   OrganizationSettings,
   TenantStore,
@@ -179,6 +180,64 @@ export function settingsWriteContext(auth: AuthInfo | undefined): SettingsWriteC
   return role === "owner" || role === "admin"
     ? { ok: true, orgId: scope.orgId, userId: scope.userId, role }
     : { ok: false, reason: "not-authorized" };
+}
+
+/** One company in `list_my_companies`, with nothing the caller cannot see. */
+export type AccessibleCompany = {
+  orgId: string;
+  name: string;
+  role: string;
+  /** True for the company the verified token of this request speaks for. */
+  current: boolean;
+};
+
+/**
+ * Keeps only the companies the caller can really use right now.
+ *
+ * A member row alone is not enough: the request gate also requires exactly one
+ * row, a supported role and an active registry record. A company that would be
+ * refused on the next request is left out instead of being advertised.
+ */
+export function accessibleCompanies(
+  companies: CompanyMembership[],
+  currentOrgId: string,
+): AccessibleCompany[] {
+  return companies.flatMap((company) => {
+    if (company.status !== "active") return [];
+    if (company.membershipCount !== 1) return [];
+
+    const roles = parseMembershipRoles(company.role);
+    if (
+      roles.length === 0 ||
+      roles.some((role) => !SUPPORTED_MEMBERSHIP_ROLES.has(role))
+    ) {
+      return [];
+    }
+
+    return [
+      {
+        orgId: company.organizationId,
+        name: company.name,
+        role: roles.join(","),
+        current: company.organizationId === currentOrgId,
+      },
+    ];
+  });
+}
+
+/** The readable twin of `structuredContent.companies`. */
+export function formatCompanyListText(companies: AccessibleCompany[]): string {
+  if (companies.length === 0) {
+    return "You are not currently a member of any company you can access. Ask an administrator for an invitation.";
+  }
+
+  const lines = companies.map((company) => {
+    const name = formatMemberField(company.name, "(no name)");
+    const role = formatMemberField(company.role, "unknown role");
+    return `- ${name} (${role})${company.current ? ", this conversation" : ""}`;
+  });
+
+  return `You can access ${companies.length} ${companies.length === 1 ? "company" : "companies"}. To work in another one, reconnect to this server and choose it; no tool switches company.\n${lines.join("\n")}`;
 }
 
 /**
@@ -677,6 +736,222 @@ export function createServer(deps: ServerDeps): McpServer {
           },
         ],
         structuredContent: { members },
+      };
+    },
+  );
+
+  // Read tool: any signed-in member may list their own companies. The user
+  // comes from the verified request context, never from tool arguments, and
+  // nothing here selects or switches an organization.
+  server.registerTool(
+    "list_my_companies",
+    {
+      title: "List my companies",
+      description:
+        "List the companies you currently belong to, with your role in each and which one this conversation is acting for. To work in another company, reconnect to this server and choose it: no tool switches company. It takes no arguments and changes nothing.",
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        companies: z.array(
+          z.object({
+            orgId: z.string(),
+            name: z.string(),
+            role: z.string(),
+            current: z.boolean(),
+          }),
+        ),
+      }),
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async () => {
+      const scope = requestScopeFromAuth(deps.auth);
+
+      if (
+        !scope ||
+        !SAFE_IDENTITY_SEGMENT.test(scope.orgId) ||
+        !SAFE_IDENTITY_SEGMENT.test(scope.userId)
+      ) {
+        return toolError(
+          "This request has no verified user and company context, so your companies cannot be listed. Sign in again and retry. Nothing was changed.",
+        );
+      }
+
+      let memberships: CompanyMembership[];
+      try {
+        // The user ID comes from the verified token. There is no company or
+        // user argument to pass, so a caller cannot list someone else's rows.
+        memberships = await deps.tenants.listCompanies(scope.userId);
+      } catch (error) {
+        console.error(
+          "[companies] list_my_companies failed:",
+          safeDatabaseLogFields(error),
+        );
+        return toolError(
+          "Could not list your companies because the server is temporarily unavailable. Nothing was changed. Try again in a moment.",
+        );
+      }
+
+      const companies = accessibleCompanies(memberships, scope.orgId);
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: formatCompanyListText(companies),
+          },
+        ],
+        structuredContent: { companies },
+      };
+    },
+  );
+
+  // Destructive write: the caller, company and fresh role come from the
+  // verified request context. The target user ID is the only argument, and it
+  // is looked up only inside that company. The store's one conditional DELETE
+  // enforces the organization scope and the last-owner/last-admin rules.
+  server.registerTool(
+    "remove_member",
+    {
+      title: "Remove a company member",
+      description:
+        "Owner or admin only. Remove one person from the signed-in user's company by their user ID (as shown by list_company_members). It refuses to remove yourself, an owner unless you are an owner, the last owner or the last admin. The company comes from the verified access token; this tool takes no company or actor arguments.",
+      inputSchema: z
+        .object({
+          userId: z
+            .string()
+            .min(1)
+            .max(128)
+            .regex(SAFE_IDENTITY_SEGMENT, "Use the member's user ID, as list_company_members shows it.")
+            .describe("The user ID of the member to remove from your company."),
+        })
+        .strict(),
+      outputSchema: z.object({
+        removed: z.object({
+          userId: z.string(),
+          email: z.string(),
+          role: z.string(),
+        }),
+      }),
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async ({ userId: targetUserId }) => {
+      const caller = settingsWriteContext(deps.auth);
+
+      if (!caller.ok && caller.reason === "missing-identity") {
+        return toolError(
+          "This request has no verified user and company context, so a member cannot be removed. Sign in again and retry. Nothing was changed.",
+        );
+      }
+
+      if (!caller.ok) {
+        return toolError(
+          "Admin permission required (403): only a company owner or admin can remove members. Ask an owner or admin of your company for help. Nothing was changed.",
+        );
+      }
+
+      if (targetUserId === caller.userId) {
+        return toolError(
+          "You cannot remove yourself with this tool. Ask another owner or admin of your company if you need to leave. Nothing was changed.",
+        );
+      }
+
+      let targets: Awaited<ReturnType<TenantStore["findMemberRows"]>>;
+      try {
+        // The company comes from the verified context, so the same user ID in
+        // another company is never returned.
+        targets = await deps.tenants.findMemberRows(caller.orgId, targetUserId);
+      } catch (error) {
+        console.error("[members] remove_member lookup failed:", safeDatabaseLogFields(error));
+        return toolError(
+          "Could not read that member because the server is temporarily unavailable. Nothing was changed. Try again in a moment.",
+        );
+      }
+
+      if (targets.length === 0) {
+        return toolError(
+          "No member with that user ID was found in your company. Nothing was changed.",
+        );
+      }
+
+      if (targets.length > 1) {
+        return toolError(
+          "That person has more than one membership record in your company, so removal is ambiguous. Ask an administrator to fix the duplicate records first. Nothing was changed.",
+        );
+      }
+
+      const target = targets[0];
+      if (!target) {
+        return toolError("No member with that user ID was found in your company. Nothing was changed.");
+      }
+
+      const targetRoles = parseMembershipRoles(target.role);
+      if (
+        targetRoles.length === 0 ||
+        targetRoles.some((role) => !SUPPORTED_MEMBERSHIP_ROLES.has(role))
+      ) {
+        return toolError(
+          "That member's role is not supported, so they cannot be removed safely. Ask an administrator to check it. Nothing was changed.",
+        );
+      }
+
+      // A clearer message than the conditional delete's generic refusal. The
+      // delete repeats this rule atomically, so this check is not the guarantee.
+      // Read every role, not just the one settingsWriteContext reports as the
+      // strongest: a caller may hold both "admin" and "owner".
+      if (
+        targetRoles.includes("owner") &&
+        !parseMembershipRoles(deps.auth?.extra?.role).includes("owner")
+      ) {
+        return toolError(
+          "Owner permission required (403): only an owner can remove another owner. Nothing was changed.",
+        );
+      }
+
+      let removed: boolean;
+      try {
+        removed = await deps.tenants.removeMember({
+          memberId: target.id,
+          organizationId: caller.orgId,
+          userId: target.userId,
+          expectedRole: target.role,
+          actorUserId: caller.userId,
+        });
+      } catch (error) {
+        console.error("[members] remove_member failed:", safeDatabaseLogFields(error));
+        return toolError(
+          "Could not remove that member because the server is temporarily unavailable. Nothing was changed. Try again in a moment.",
+        );
+      }
+
+      if (!removed) {
+        return toolError(
+          "The member was not removed. Your role or theirs may have changed, or they are the last owner or admin of the company. Refresh the member list and try again. Nothing was changed.",
+        );
+      }
+
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Removed ${formatMemberField(target.email, "(no email)")} (${formatMemberField(target.role, "unknown role")}) from your company.`,
+          },
+        ],
+        structuredContent: {
+          removed: {
+            userId: target.userId,
+            email: target.email,
+            role: target.role,
+          },
+        },
       };
     },
   );

@@ -1,16 +1,26 @@
 /**
- * Static shared-tier router tests.
+ * Static tenant router tests.
  *
  * Pure functions with injected values: no database, no binding and no network.
- * These tests prove selection and refusal logic, not PostgreSQL RLS.
+ * These tests prove selection and refusal logic, not PostgreSQL RLS or real
+ * Hyperdrive connectivity.
  */
 import { describe, expect, it } from "vitest";
 import { runTenantTransaction } from "../src/db/client";
 import type { TenantContext } from "../src/tenant";
 import type { TenantRecord } from "../src/tenant-registry";
-import { selectTenantConnection, TenantRoutingError } from "../src/tenant-router";
+import {
+  selectTenantConnection,
+  TenantRoutingError,
+  type HyperdriveBindings,
+} from "../src/tenant-router";
 
 const SHARED_CONNECTION = "postgres://shared.example/db";
+const ENTERPRISE_CONNECTIONS = {
+  HYPERDRIVE_ENT_1: "postgres://ent-1.example/db",
+  HYPERDRIVE_ENT_2: "postgres://ent-2.example/db",
+  HYPERDRIVE_ENT_3: "postgres://ent-3.example/db",
+} as const;
 
 function context(overrides: Partial<TenantContext> = {}): TenantContext {
   return {
@@ -34,9 +44,17 @@ function record(overrides: Partial<TenantRecord> = {}): TenantRecord {
   };
 }
 
-const env = {
+function enterpriseRecord(
+  binding: TenantRecord["databaseBinding"] = "HYPERDRIVE_ENT_1",
+): TenantRecord {
+  return record({ tier: "enterprise", databaseBinding: binding });
+}
+
+const env: HyperdriveBindings = {
   HYPERDRIVE: { connectionString: SHARED_CONNECTION },
-  HYPERDRIVE_ENT_1: { connectionString: "postgres://ent.example/db" },
+  HYPERDRIVE_ENT_1: { connectionString: ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_1 },
+  HYPERDRIVE_ENT_2: { connectionString: ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_2 },
+  HYPERDRIVE_ENT_3: { connectionString: ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_3 },
 };
 
 describe("selectTenantConnection (shared tier)", () => {
@@ -78,6 +96,74 @@ describe("selectTenantConnection (shared tier)", () => {
   });
 });
 
+describe("selectTenantConnection (enterprise tier)", () => {
+  const slots = [
+    ["HYPERDRIVE_ENT_1", ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_1],
+    ["HYPERDRIVE_ENT_2", ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_2],
+    ["HYPERDRIVE_ENT_3", ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_3],
+  ] as const;
+
+  for (const [binding, connectionString] of slots) {
+    it(`selects ${binding} for an enterprise tenant`, () => {
+      expect(
+        selectTenantConnection({
+          context: context({ tier: "enterprise" }),
+          record: enterpriseRecord(binding),
+          env,
+        }),
+      ).toEqual({ connectionString, tier: "enterprise" });
+    });
+  }
+
+  it("ignores caller-supplied routing hints", () => {
+    const forgedContext = {
+      ...context({ tier: "enterprise" }),
+      requestedBinding: "HYPERDRIVE_ENT_2",
+      requestedTier: "shared",
+    } as TenantContext;
+    const forgedRecord = {
+      ...enterpriseRecord("HYPERDRIVE_ENT_1"),
+      requestedBinding: "HYPERDRIVE_ENT_2",
+    } as TenantRecord;
+
+    const route = selectTenantConnection({
+      context: forgedContext,
+      record: forgedRecord,
+      env,
+    });
+
+    expect(route.connectionString).toBe(ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_1);
+    expect(route.tier).toBe("enterprise");
+  });
+
+  it("never falls back to the shared binding", () => {
+    expect(() =>
+      selectTenantConnection({
+        context: context({ tier: "enterprise" }),
+        record: enterpriseRecord("HYPERDRIVE_ENT_1"),
+        env: { HYPERDRIVE: { connectionString: SHARED_CONNECTION } },
+      }),
+    ).toThrow(TenantRoutingError);
+  });
+
+  it("does not put identifiers, bindings or connection strings in errors", () => {
+    try {
+      selectTenantConnection({
+        context: context({ tier: "enterprise" }),
+        record: enterpriseRecord("HYPERDRIVE_ENT_1"),
+        env: {},
+      });
+      expect.unreachable();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      expect(message).not.toContain("org-1");
+      expect(message).not.toContain("HYPERDRIVE");
+      expect(message).not.toContain("postgres");
+      expect(message).not.toContain("ent-1");
+    }
+  });
+});
+
 describe("selectTenantConnection (refusals)", () => {
   const cases: Array<[string, Parameters<typeof selectTenantConnection>[0]]> = [
     ["missing context", { context: undefined, record: record(), env }],
@@ -90,18 +176,18 @@ describe("selectTenantConnection (refusals)", () => {
       { context: context(), record: record({ tier: "pool" as TenantRecord["tier"] }), env },
     ],
     [
-      "enterprise tier",
-      {
-        context: context(),
-        record: record({ tier: "enterprise", databaseBinding: "HYPERDRIVE_ENT_1" }),
-        env,
-      },
-    ],
-    [
       "enterprise binding on a shared tier",
       {
         context: context(),
         record: record({ databaseBinding: "HYPERDRIVE_ENT_1" }),
+        env,
+      },
+    ],
+    [
+      "enterprise tenant using the shared binding",
+      {
+        context: context({ tier: "enterprise" }),
+        record: enterpriseRecord("HYPERDRIVE"),
         env,
       },
     ],
@@ -114,11 +200,46 @@ describe("selectTenantConnection (refusals)", () => {
       },
     ],
     [
+      "context and registry tier disagree",
+      {
+        context: context({ tier: "shared" }),
+        record: enterpriseRecord("HYPERDRIVE_ENT_1"),
+        env,
+      },
+    ],
+    [
+      "inactive enterprise tenant",
+      {
+        context: context({ tier: "enterprise" }),
+        record: { ...enterpriseRecord("HYPERDRIVE_ENT_1"), status: "suspended" },
+        env,
+      },
+    ],
+    [
+      "missing enterprise binding",
+      {
+        context: context({ tier: "enterprise" }),
+        record: enterpriseRecord("HYPERDRIVE_ENT_2"),
+        env: {
+          HYPERDRIVE: { connectionString: SHARED_CONNECTION },
+          HYPERDRIVE_ENT_1: { connectionString: ENTERPRISE_CONNECTIONS.HYPERDRIVE_ENT_1 },
+        },
+      },
+    ],
+    [
+      "empty enterprise connection string",
+      {
+        context: context({ tier: "enterprise" }),
+        record: enterpriseRecord("HYPERDRIVE_ENT_1"),
+        env: { HYPERDRIVE_ENT_1: { connectionString: "   " } },
+      },
+    ],
+    [
       "missing shared binding",
       { context: context(), record: record(), env: {} },
     ],
     [
-      "empty connection string",
+      "empty shared connection string",
       { context: context(), record: record(), env: { HYPERDRIVE: { connectionString: "  " } } },
     ],
   ];
@@ -128,17 +249,6 @@ describe("selectTenantConnection (refusals)", () => {
       expect(() => selectTenantConnection(input)).toThrow(TenantRoutingError);
     });
   }
-
-  it("never falls back to shared for an enterprise tenant", () => {
-    // Both bindings exist; the enterprise tenant is still refused.
-    expect(() =>
-      selectTenantConnection({
-        context: context({ tier: "enterprise" }),
-        record: record({ tier: "enterprise", databaseBinding: "HYPERDRIVE_ENT_1" }),
-        env,
-      }),
-    ).toThrow(TenantRoutingError);
-  });
 
   it("ignores client-supplied binding, tier and organization fields", () => {
     const forgedContext = { ...context(), requestedBinding: "HYPERDRIVE_ENT_1" } as TenantContext;

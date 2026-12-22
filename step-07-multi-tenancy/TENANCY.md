@@ -9,12 +9,14 @@ against a deployed server.
 |---|---|
 | Isolation decision, registry design and tier architecture | Recorded in this document |
 | Trusted tenant context, membership/role checks and `tenantKey` | Implemented (`src/tenant.ts`, `src/mcp-auth.ts`) |
-| Tenant registry table and read-only registry lookup | Implemented (`migrations/0006_tenants.sql`, `src/tenant-registry.ts`) |
+| Tenant registry table and read-only registry lookup | Implemented (`migrations/0006_tenants.sql`, `migrations/0007_tenants_enterprise_binding_unique.sql`, `src/tenant-registry.ts`): one enterprise organization per binding, enforced in D1 |
 | Shared-tier routing | Implemented (`src/tenant-router.ts`) |
-| Dedicated/enterprise routing | **Not implemented**: refused, never falls back to shared |
+| Dedicated/enterprise routing | Implemented in source (`src/tenant-router.ts`): static switch over three enterprise slots. No live enterprise database or RLS evidence is recorded here |
 | RLS policies and connector-role migrations | SQL written; covered by source tests. Live PostgreSQL evidence is not recorded here |
 | Company settings read/update and KV cache invalidation | Implemented (`src/server.ts`, `src/settings-cache.ts`, `src/tenant-store.ts`) |
-| `list_my_companies`, member invite/remove and per-company SSO | **Not implemented** |
+| `list_my_companies` | Implemented (`src/server.ts`, `src/tenant-store.ts`): only companies the caller can currently use |
+| `remove_member` | Implemented (`src/server.ts`, `src/tenant-store.ts`): owner/admin only, one conditional DELETE |
+| Member invite and per-company SSO | **Not implemented** (invite is blocked on email verification; see the note below) |
 | Deployment and cross-client verification in Claude/ChatGPT | **Not yet done** |
 
 Platform-dependent parts are flagged as **NOT VERIFIED** rather than assumed.
@@ -191,9 +193,11 @@ function withTenantDatabase<T>(
 
 - **Shared routing:** `tier = "shared"` → the single shared Hyperdrive binding → the existing
   `forTenant()` transaction discipline.
-- **Enterprise routing (not implemented):** the design is `tier = "enterprise"` → the binding
-  named for this `orgId` in the registry. The current router refuses every enterprise tenant,
-  even when a binding is configured, and never falls back to shared.
+- **Enterprise routing (implemented in source):** `tier = "enterprise"` → the binding named for
+  this `orgId` in the registry. Exactly three slots exist: `HYPERDRIVE_ENT_1`,
+  `HYPERDRIVE_ENT_2` and `HYPERDRIVE_ENT_3`. An absent slot, an empty connection string, or a
+  registry row naming the shared binding is refused; an enterprise tenant is never sent to
+  `HYPERDRIVE`.
 - **Trusted registry lookup:** by the verified `orgId` only, read server-side from D1.
 - **Approved destination mapping:** the registry value is an opaque binding name checked against a
   hard-coded allowlist of Hyperdrive bindings declared in `cloudflare.config.ts`. An unknown name is
@@ -203,17 +207,17 @@ function withTenantDatabase<T>(
   Never fall back to the shared database.
 - **Connection failures:** mapped through the existing `db/errors.ts` helpers to a safe message;
   no connection string or host is ever returned or logged.
-- **Cache behavior:** the routing decision is **not** cached across requests at first. A stale
-  route is a security decision, so if it is later cached it must be in KV under a tenant key,
-  invalidated on registry change, and never shared across tenants.
+- **Cache behavior:** the routing decision is **not** cached across requests. A stale route is a
+  security decision, so if it is later cached it must be in KV under a tenant key, invalidated on
+  registry change, and never shared across tenants.
 - **Spoofing prevention:** the tenant comes from the token, the destination from the registry and
   the allowlist, and no request field participates in either.
 
-**Runtime mechanism to validate (NOT VERIFIED):** whether the Workers runtime allows selecting a
-Hyperdrive binding dynamically (for example `env[bindingName]`) in a deployment where every
-binding is declared. Bindings are deploy-time objects, and this must be proven before the router
-is implemented. If dynamic selection is not supported, the alternative is a static switch over a
-small, declared set of bindings.
+**Binding access decision:** Workers bindings are deploy-time objects exposed as named properties
+on `env`. Arbitrary lookup by a string (`env[name]`) is not a documented contract, so the router
+uses an explicit `switch` with literal property access for each of the three slots. Adding more
+enterprise tenants means adding explicit slots and cases, not dynamic lookup. The router reads no
+connection string from the registry and holds no credentials itself.
 
 ---
 
@@ -231,6 +235,10 @@ Registry table (D1, alongside the auth data; SQL comes later):
 
 - **In D1:** routing, tier and lifecycle. It sits next to the organization and membership data, so
   one verified identity check covers both. It never stores connection strings or passwords.
+- **One enterprise organization per binding:** `migrations/0007_tenants_enterprise_binding_unique.sql`
+  creates a partial unique index on `database_binding` where `tier = 'enterprise'`. Shared rows
+  keep sharing `HYPERDRIVE`. A `closed` enterprise row keeps reserving its slot until an operator
+  removes or archives it.
 - **In Neon:** business data only. A dedicated tenant database must never contain routing decisions:
   a compromised business database must not be able to choose where traffic goes.
 - **Authorization of changes:** no tool lets a user change tier or destination. Changes are made by
@@ -257,8 +265,8 @@ Values come from `migrations/0006_tenants.sql` and the checks in `src/tenant-reg
 | Column | Required value |
 |---|---|
 | `org_id` | The Better Auth organization ID (`organization.id`), also the token's `org_id`. It is the table's **primary key**, so it is unique. 1-128 letters, digits, `_` or `-`. |
-| `tier` | `shared` or `enterprise`. Use `shared` for the first tenant: it is the only tier the current router serves. |
-| `database_binding` | `HYPERDRIVE` for a shared tenant. For an enterprise row, one of `HYPERDRIVE_ENT_1`, `HYPERDRIVE_ENT_2` or `HYPERDRIVE_ENT_3`, declared in `cloudflare.config.ts`; the row can be stored, but `/mcp` refuses enterprise routing until that feature is implemented. |
+| `tier` | `shared` or `enterprise`. Both are routed by `src/tenant-router.ts`. |
+| `database_binding` | `HYPERDRIVE` for a shared tenant. For an enterprise row, one of `HYPERDRIVE_ENT_1`, `HYPERDRIVE_ENT_2` or `HYPERDRIVE_ENT_3`, declared in `cloudflare.config.ts`. One enterprise organization per binding: `migrations/0007_tenants_enterprise_binding_unique.sql` enforces it. |
 | `status` | `active` is the only status that serves traffic. `provisioning`, `suspended`, `closing` and `closed` are refused. |
 | `created_at`, `updated_at` | Non-negative **safe integers** with `updated_at >= created_at`. The request code compares them but does not interpret their unit; use one consistent unit, such as Unix seconds. |
 
@@ -274,9 +282,27 @@ VALUES (?, 'shared', 'HYPERDRIVE', 'active', ?, ?);
 
 Bind, in order: the organization ID, then the two timestamps.
 
-An enterprise row may be stored with `tier = 'enterprise'` and an allowlisted
-`HYPERDRIVE_ENT_<n>` binding, but the router refuses it today. Do not use an enterprise row to
-test `/mcp` acceptance until enterprise routing is implemented.
+An enterprise row is stored with `tier = 'enterprise'` and an allowlisted
+`HYPERDRIVE_ENT_<n>` binding. The router serves it only when that slot is declared in the
+deployment and its connection string is present; otherwise the request is refused, never sent to
+the shared database.
+
+One enterprise organization per Hyperdrive binding. Before inserting an enterprise row, check
+that no other organization already uses that binding (the partial unique index would reject it,
+but the check names the conflicting rows):
+
+```sql
+SELECT "database_binding", COUNT(*) AS "tenant_count",
+       GROUP_CONCAT("org_id") AS "org_ids"
+FROM "tenants"
+WHERE "tier" = 'enterprise'
+GROUP BY "database_binding"
+HAVING COUNT(*) > 1;
+```
+
+Any row means the migration or the new insert will fail until those organizations are moved.
+A `closed` enterprise row still reserves its binding: retirement of a database is an explicit
+operator action (remove or archive the row), not automatic.
 
 Verify the registry row before relying on it:
 
@@ -287,7 +313,8 @@ WHERE "org_id" = ?;
 ```
 
 Because `org_id` is the primary key, this returns at most one row. Expect the intended `org_id`,
-`status = 'active'`, `tier = 'shared'`, `database_binding = 'HYPERDRIVE'`, and
+`status = 'active'`, the intended `tier` and a matching `database_binding`
+(`HYPERDRIVE` for shared, `HYPERDRIVE_ENT_<n>` for enterprise), and
 `updated_at >= created_at`.
 
 This SELECT verifies the registry row only. There is deliberately no foreign key from
@@ -299,11 +326,18 @@ SELECT "id" FROM "organization" WHERE "id" = ?;
 ```
 
 Expect exactly one row. Then reconnect or sign in and confirm `/mcp` accepts the request for this
-shared tenant. A missing, inactive or malformed row is refused by `resolveTenantContext`, and an
-enterprise row is refused by the router.
+tenant. A missing, inactive or malformed row is refused by `resolveTenantContext`; a binding that
+is absent or empty is refused by the router.
 
 There is no reconciliation script yet: keeping the Better Auth organization and this registry row
 consistent remains a manual operator responsibility.
+
+**Local evidence versus production evidence.** The repository proves the migration's SQL shape
+with a source test, and the partial unique index with local D1 tests (shared rows reuse
+`HYPERDRIVE`; one enterprise organization per slot; duplicates rejected). These run against the
+local Vitest D1 database only. They are **not** evidence that a deployed D1 database has the index:
+the operator must run the preflight query, apply `0007` to that database, and verify the index
+there before relying on it.
 
 ---
 
@@ -311,16 +345,41 @@ consistent remains a manual operator responsibility.
 
 | Tool | Who | Reads/writes | Tenant source | Notes |
 |---|---|---|---|---|
-| `list_my_companies` | **Not implemented** (design: any signed-in member) | Reads the caller's own memberships in D1 | `userId` from token | Returns the caller's companies and tells them to reconnect to work in another one. No tool switches the company. |
+| `list_my_companies` | Any signed-in member (implemented) | Reads the caller's own memberships in D1, with the registry status | `userId` from token | Returns the caller's companies and tells them to reconnect to work in another one. No tool switches the company. A company is listed only when it is active in the registry, has exactly one member row and a supported role. |
 | `get_company_settings` | Member of the current company | Reads settings for `orgId` | Tenant context | Never accepts an org ID. |
 | `update_company_settings` | **Owner or admin** | Writes the D1 `organization` row, then invalidates the KV cache | Tenant context + fresh role check | Validates ISO 4217 currency and IANA time zone. A member is refused. Cache invalidation is limited to `org:<orgId>:settings`. |
-| `invite_member` | **Not implemented** (design: admin only) | Creates an invitation for `orgId` | Tenant context | The invitee accepts on a signed-in page only when their verified email matches. No email is sent. |
-| `remove_member` | **Not implemented** (design: admin only) | Deletes a membership in `orgId` | Tenant context | Cannot remove the owner; re-check the target belongs to this company; the removed member loses access on the next call. |
+| `invite_member` | **Not implemented** | Would create an invitation for `orgId` through the Better Auth adapter | Tenant context | Blocked: the approved acceptance flow requires verified email ownership, and this server has no email verification or email delivery configured. |
+| `remove_member` | **Owner or admin** (implemented) | Deletes exactly one member row in `orgId` with one conditional DELETE | Tenant context + fresh role | Takes only the target `userId`. Refuses self-removal, duplicate rows, unsupported roles, an admin removing an owner, and the last owner or admin. |
 
 Member versus administrator: members can read settings and list their companies; only owners and
-admins can change settings. Member management (`invite_member`, `remove_member`) is not
-implemented yet. Every privileged tool re-checks the fresh D1 role, returns a clear 403-style
-error to members, and takes no `org_id`/`user_id` argument.
+admins can change settings or remove members. Every privileged tool re-checks the fresh D1 role,
+returns a clear 403-style error to members, and takes no `org_id` or actor `user_id` argument.
+
+### Member removal: guarantees and limits
+
+- **Verified inputs only.** The actor's user and company come from the verified access token, and
+  their role was re-read from D1 by the request gate. The tool's only argument is the target's
+  `userId`; no organization, actor or role can be supplied by the caller.
+- **Target scope.** The target is looked up with `organizationId = verified company AND
+  userId = argument`, so a user ID from another company is never found.
+- **One conditional DELETE.** The security guarantee is a single statement
+  (`REMOVE_MEMBER` in `src/tenant-store.ts`), not a separate count and delete. It deletes only if
+  the row still matches its id, company, user and exact stored role, the target is not the actor,
+  the actor still has an owner/admin row in that company, an owner target leaves the actor as an
+  owner and another owner remains, and an admin target leaves another admin.
+- **Affected rows.** Exactly one changed row means success. Zero (a failed condition or a lost
+  race) or anything else is reported as failure; the tool never claims success.
+- **Concurrency.** SQLite executes one statement atomically, and D1 sends writes to one primary
+  database where they are serialized. Two removals cannot interleave between their checks and
+  their deletes: the second runs after the first and sees the new counts. This is statement-level
+  atomicity, not a multi-statement transaction.
+- **Better Auth hooks.** The delete is direct store SQL, not the session-based
+  `/organization/remove-member` endpoint, so its `beforeRemoveMember` and `afterRemoveMember`
+  hooks do not run. In this configuration they have no required side effect to reproduce: teams
+  are disabled (no team-member cleanup), no email is sent, and there is no audit system in this
+  step. No hook is claimed to have run.
+- **Verification.** Covered by Node unit tests and recording-fake-D1 source tests only. It has
+  **not** been verified against a live D1 database in this phase.
 
 ---
 

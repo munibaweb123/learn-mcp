@@ -2,8 +2,8 @@
  * Integration tests: per-request tenant-aware routing on /mcp.
  *
  * The real Worker, Better Auth and local D1 run; the registry selects the
- * shared Hyperdrive binding. These tests prove routing decisions and request
- * isolation, not PostgreSQL RLS.
+ * shared or an enterprise Hyperdrive binding. These tests prove routing
+ * decisions and request isolation, not PostgreSQL RLS.
  */
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it, vi } from "vitest";
@@ -108,7 +108,7 @@ describe("per-request tenant routing", () => {
     expect(a.orgId).not.toBe(b.orgId);
   });
 
-  it("refuses an enterprise tenant in the shared-only phase", async () => {
+  it("never falls back to shared for an enterprise tenant", async () => {
     await env.AUTH_DB.prepare(
       'UPDATE "tenants" SET "tier" = ?, "database_binding" = ? WHERE "org_id" = ?',
     )
@@ -117,14 +117,22 @@ describe("per-request tenant routing", () => {
 
     try {
       const response = await post(await mintAccessToken(userA));
-      // The SDK would turn a factory rejection into its own 500, so the gate
-      // must map the routing refusal to 503 before calling the handler.
-      expect(response.status).toBe(503);
-      const body = await response.text();
-      expect(body).toContain('"code":-32000');
-      expect(body).not.toContain(userA.orgId);
-      expect(body).not.toContain("HYPERDRIVE");
-      expect(body).not.toContain("postgres");
+
+      if (env.HYPERDRIVE_ENT_1?.connectionString) {
+        // This environment declares the slot, so the request is routed to it.
+        // tools/list makes no database query, so no connection is opened.
+        expect(response.status).toBe(200);
+      } else {
+        // No slot: the gate must refuse before the handler, never use shared.
+        // The SDK would turn a factory rejection into its own 500, so the gate
+        // maps the routing refusal to 503.
+        expect(response.status).toBe(503);
+        const body = await response.text();
+        expect(body).toContain('"code":-32000');
+        expect(body).not.toContain(userA.orgId);
+        expect(body).not.toContain("HYPERDRIVE");
+        expect(body).not.toContain("postgres");
+      }
     } finally {
       await env.AUTH_DB.prepare(
         'UPDATE "tenants" SET "tier" = ?, "database_binding" = ? WHERE "org_id" = ?',

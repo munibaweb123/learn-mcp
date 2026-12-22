@@ -8,7 +8,11 @@ import {
 } from "../src/sales-store";
 import { createServer, type SalesRunner } from "../src/server";
 import type { SettingsCache } from "../src/settings-cache";
-import type { TenantStore } from "../src/tenant-store";
+import type {
+  CompanyMembership,
+  MemberRemovalTarget,
+  TenantStore,
+} from "../src/tenant-store";
 
 const auth: AuthInfo = {
   token: "test-token",
@@ -30,8 +34,17 @@ function fakeTenants(overrides: Partial<TenantStore> = {}): TenantStore {
     async listMemberships() {
       return [];
     },
+    async listCompanies() {
+      return [];
+    },
     async listOrganizationMembers() {
       return [];
+    },
+    async findMemberRows() {
+      return [];
+    },
+    async removeMember() {
+      return false;
     },
     async findMemberships() {
       return [];
@@ -432,6 +445,362 @@ describe("sales MCP handlers", () => {
       expect(body.result?.isError).toBe(true);
       expect(body.result?.content?.[0]?.text).toContain("temporarily unavailable");
       expect(JSON.stringify(body)).not.toContain("database exploded");
+    });
+  });
+
+  describe("list_my_companies", () => {
+    function company(overrides: Partial<CompanyMembership> = {}): CompanyMembership {
+      return {
+        organizationId: "org-1",
+        name: "Stockroom customer",
+        role: "member",
+        membershipCount: 1,
+        status: "active",
+        ...overrides,
+      };
+    }
+
+    it("lists the caller's accessible companies and marks the current one", async () => {
+      const listCompanies = vi.fn(async () => [
+        company({ organizationId: "org-1", name: "First company", role: "admin" }),
+        company({ organizationId: "org-2", name: "Second company", role: "member" }),
+      ]);
+      const { handler } = makeHandler(fakeSales(), fakeTenants({ listCompanies }));
+
+      const body = await post(handler, "tools/call", {
+        name: "list_my_companies",
+        arguments: {},
+      });
+
+      expect(body.result?.isError).not.toBe(true);
+      expect(body.result?.structuredContent).toEqual({
+        companies: [
+          { orgId: "org-1", name: "First company", role: "admin", current: true },
+          { orgId: "org-2", name: "Second company", role: "member", current: false },
+        ],
+      });
+      expect(body.result?.content?.[0]?.text).toContain("reconnect");
+      // The user comes from verified authentication only.
+      expect(listCompanies).toHaveBeenCalledWith("user-1");
+    });
+
+    it("declares no company or user arguments", async () => {
+      const { handler } = makeHandler();
+      const body = await post(handler, "tools/list");
+      const tool = (body.result?.tools ?? []).find(
+        (entry) => entry.name === "list_my_companies",
+      );
+
+      expect(Object.keys(tool?.inputSchema?.properties ?? {})).toEqual([]);
+    });
+
+    it("returns an empty list when the user has no memberships", async () => {
+      const { handler } = makeHandler(
+        fakeSales(),
+        fakeTenants({ listCompanies: async () => [] }),
+      );
+
+      const body = await post(handler, "tools/call", {
+        name: "list_my_companies",
+        arguments: {},
+      });
+
+      expect(body.result?.isError).not.toBe(true);
+      expect(body.result?.structuredContent).toEqual({ companies: [] });
+      expect(body.result?.content?.[0]?.text).toContain("not currently a member");
+    });
+
+    it("leaves out companies that are inactive, unregistered, ambiguous or have an invalid role", async () => {
+      const { handler } = makeHandler(
+        fakeSales(),
+        fakeTenants({
+          listCompanies: async () => [
+            company({ organizationId: "org-1" }),
+            company({ organizationId: "org-2", status: "suspended" }),
+            company({ organizationId: "org-3", status: null }),
+            company({ organizationId: "org-4", role: "superuser" }),
+            company({ organizationId: "org-5", membershipCount: 2 }),
+            company({ organizationId: "org-6", role: "" }),
+          ],
+        }),
+      );
+
+      const body = await post(handler, "tools/call", {
+        name: "list_my_companies",
+        arguments: {},
+      });
+
+      expect(body.result?.structuredContent).toEqual({
+        companies: [
+          { orgId: "org-1", name: "Stockroom customer", role: "member", current: true },
+        ],
+      });
+    });
+
+    it("ignores caller-supplied organization and user arguments", async () => {
+      const listCompanies = vi.fn(async () => [company()]);
+      const { handler } = makeHandler(fakeSales(), fakeTenants({ listCompanies }));
+
+      const body = await post(handler, "tools/call", {
+        name: "list_my_companies",
+        arguments: { orgId: "org-2", userId: "user-2" },
+      });
+
+      expect(listCompanies).toHaveBeenCalledWith("user-1");
+      expect(listCompanies).not.toHaveBeenCalledWith("user-2");
+      expect(JSON.stringify(body)).not.toContain("org-2");
+    });
+
+    it("fails closed without verified auth context", async () => {
+      const listCompanies = vi.fn(async () => [company()]);
+      const { handler } = makeHandler(fakeSales(), fakeTenants({ listCompanies }));
+
+      const body = await post(
+        handler,
+        "tools/call",
+        { name: "list_my_companies", arguments: {} },
+        null,
+      );
+
+      expect(body.result?.isError).toBe(true);
+      expect(listCompanies).not.toHaveBeenCalled();
+    });
+
+    it("turns a store error into a recoverable tool error without leaking it", async () => {
+      const { handler } = makeHandler(
+        fakeSales(),
+        fakeTenants({
+          listCompanies: async () => {
+            throw new Error("database exploded");
+          },
+        }),
+      );
+
+      const body = await post(handler, "tools/call", {
+        name: "list_my_companies",
+        arguments: {},
+      });
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("temporarily unavailable");
+      expect(JSON.stringify(body)).not.toContain("database exploded");
+    });
+  });
+
+  describe("remove_member", () => {
+    const ownerAuth: AuthInfo = {
+      ...auth,
+      extra: { userId: "user-1", orgId: "org-1", role: "owner" },
+    };
+
+    function target(overrides: Partial<MemberRemovalTarget> = {}): MemberRemovalTarget {
+      return {
+        id: "member-2",
+        userId: "user-2",
+        email: "member@example.test",
+        role: "member",
+        ...overrides,
+      };
+    }
+
+    function setup(
+      options: {
+        rows?: MemberRemovalTarget[];
+        removed?: boolean;
+        findError?: Error;
+        removeError?: Error;
+      } = {},
+    ) {
+      const findMemberRows = vi.fn(async () => {
+        if (options.findError) throw options.findError;
+        return options.rows ?? [target()];
+      });
+      const removeMember = vi.fn(async () => {
+        if (options.removeError) throw options.removeError;
+        return options.removed ?? true;
+      });
+      const { handler } = makeHandler(
+        fakeSales(),
+        fakeTenants({ findMemberRows, removeMember }),
+      );
+      return { handler, findMemberRows, removeMember };
+    }
+
+    async function call(handler: ReturnType<typeof makeHandler>["handler"], authInfo: AuthInfo | null = auth) {
+      return post(
+        handler,
+        "tools/call",
+        { name: "remove_member", arguments: { userId: "user-2" } },
+        authInfo,
+      );
+    }
+
+    it("lets an owner remove a member, in the verified company only", async () => {
+      const { handler, findMemberRows, removeMember } = setup();
+
+      const body = await call(handler, ownerAuth);
+
+      expect(body.result?.isError).not.toBe(true);
+      expect(body.result?.structuredContent).toEqual({
+        removed: { userId: "user-2", email: "member@example.test", role: "member" },
+      });
+      expect(findMemberRows).toHaveBeenCalledWith("org-1", "user-2");
+      expect(removeMember).toHaveBeenCalledWith({
+        memberId: "member-2",
+        organizationId: "org-1",
+        userId: "user-2",
+        expectedRole: "member",
+        actorUserId: "user-1",
+      });
+    });
+
+    it("lets an admin remove a member", async () => {
+      const { handler, removeMember } = setup();
+
+      const body = await call(handler);
+
+      expect(body.result?.isError).not.toBe(true);
+      expect(removeMember).toHaveBeenCalledOnce();
+    });
+
+    it("refuses a normal member without touching the store", async () => {
+      const { handler, findMemberRows, removeMember } = setup();
+
+      const body = await call(handler, memberAuth);
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("403");
+      expect(findMemberRows).not.toHaveBeenCalled();
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+
+    it("fails closed without verified auth context", async () => {
+      const { handler, findMemberRows } = setup();
+
+      const body = await call(handler, null);
+
+      expect(body.result?.isError).toBe(true);
+      expect(findMemberRows).not.toHaveBeenCalled();
+    });
+
+    it("refuses self-removal", async () => {
+      const { handler, findMemberRows } = setup();
+
+      const body = await post(
+        handler,
+        "tools/call",
+        { name: "remove_member", arguments: { userId: "user-1" } },
+        auth,
+      );
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("cannot remove yourself");
+      expect(findMemberRows).not.toHaveBeenCalled();
+    });
+
+    it("refuses a caller-supplied organization or actor identity", async () => {
+      const { handler, findMemberRows } = setup();
+
+      const body = await post(
+        handler,
+        "tools/call",
+        {
+          name: "remove_member",
+          arguments: { userId: "user-2", orgId: "org-2", actorUserId: "user-9" },
+        },
+        auth,
+      );
+
+      expect(body.result?.isError === true || body.error !== undefined).toBe(true);
+      expect(findMemberRows).not.toHaveBeenCalledWith("org-2", "user-2");
+    });
+
+    it("refuses an admin removing an owner", async () => {
+      const { handler, removeMember } = setup({ rows: [target({ role: "owner" })] });
+
+      const body = await call(handler);
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("403");
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+
+    it("refuses the last-owner and last-admin cases the conditional delete rejects", async () => {
+      for (const role of ["owner", "admin"]) {
+        const { handler, removeMember } = setup({
+          rows: [target({ role })],
+          removed: false,
+        });
+
+        const body = await call(handler, ownerAuth);
+
+        expect(body.result?.isError).toBe(true);
+        expect(body.result?.content?.[0]?.text).toContain("last owner or admin");
+        expect(removeMember).toHaveBeenCalledOnce();
+      }
+    });
+
+    it("lets an owner remove another owner when the delete succeeds", async () => {
+      const { handler, removeMember } = setup({ rows: [target({ role: "owner" })] });
+
+      const body = await call(handler, ownerAuth);
+
+      expect(body.result?.isError).not.toBe(true);
+      expect(removeMember).toHaveBeenCalledOnce();
+    });
+
+    it("lets an admin remove another admin when the delete succeeds", async () => {
+      const { handler, removeMember } = setup({ rows: [target({ role: "admin" })] });
+
+      const body = await call(handler);
+
+      expect(body.result?.isError).not.toBe(true);
+      expect(removeMember).toHaveBeenCalledOnce();
+    });
+
+    it("refuses duplicate membership rows instead of deleting one", async () => {
+      const { handler, removeMember } = setup({
+        rows: [target(), target({ id: "member-3", role: "admin" })],
+      });
+
+      const body = await call(handler);
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("more than one membership");
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+
+    it("refuses an unsupported target role", async () => {
+      const { handler, removeMember } = setup({ rows: [target({ role: "superuser" })] });
+
+      const body = await call(handler);
+
+      expect(body.result?.isError).toBe(true);
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+
+    it("reports a missing target safely", async () => {
+      const { handler } = setup({ rows: [] });
+
+      const body = await call(handler);
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("No member with that user ID");
+    });
+
+    it("turns lookup and delete failures into recoverable errors without leaking them", async () => {
+      for (const failure of [
+        { findError: new Error("database exploded") },
+        { removeError: new Error("database exploded") },
+      ]) {
+        const { handler } = setup(failure);
+
+        const body = await call(handler);
+
+        expect(body.result?.isError).toBe(true);
+        expect(body.result?.content?.[0]?.text).toContain("temporarily unavailable");
+        expect(JSON.stringify(body)).not.toContain("database exploded");
+      }
     });
   });
 

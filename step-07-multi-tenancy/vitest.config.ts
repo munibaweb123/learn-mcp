@@ -24,6 +24,7 @@ export default defineConfig({
       "test/settings-cache.test.ts",
       "test/tenant-key.test.ts",
       "test/tenant-router.test.ts",
+      "test/tenant-store.test.ts",
       "test/tenant.test.ts",
       "test/update-company-settings.test.ts",
       "**/node_modules/**",

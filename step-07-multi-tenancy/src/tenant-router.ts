@@ -5,14 +5,16 @@
  * is never used as an environment property name: an exhaustive switch maps an
  * allowlisted name to a literal binding.
  *
- * Phase 5C implements the shared tier only. Enterprise tenants are refused,
- * never silently sent to the shared database.
+ * Shared tenants use HYPERDRIVE. Enterprise tenants use their own
+ * HYPERDRIVE_ENT_<n> slot, declared at deploy time. There are exactly three
+ * enterprise slots, and no dynamic `env[name]` lookup exists.
  */
 import type { TenantContext } from "./tenant.ts";
 import {
   isActiveTenant,
   TENANT_TIERS,
   type TenantRecord,
+  type TenantTier,
 } from "./tenant-registry.ts";
 
 /** A routing refusal. The message is fixed and holds no identifiers. */
@@ -33,14 +35,25 @@ export type HyperdriveBindings = {
 
 export type TenantRoute = {
   connectionString: string;
-  /** The tier actually served. Phase 5C can only return "shared". */
-  tier: "shared";
+  /** The tier actually served, from the validated registry record. */
+  tier: TenantTier;
 };
 
 const SAFE_ORG_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 function isSupportedTier(value: unknown): value is TenantRecord["tier"] {
   return typeof value === "string" && (TENANT_TIERS as readonly string[]).includes(value);
+}
+
+/** A declared binding's non-empty connection string, or a refusal. */
+function bindingConnection(
+  binding: { connectionString?: string } | undefined,
+): string {
+  const value = binding?.connectionString;
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new TenantRoutingError();
+  }
+  return value;
 }
 
 /**
@@ -54,18 +67,14 @@ function selectBinding(
   binding: TenantRecord["databaseBinding"],
 ): string {
   switch (binding) {
-    case "HYPERDRIVE": {
-      const value = env.HYPERDRIVE?.connectionString;
-      if (typeof value !== "string" || value.trim().length === 0) {
-        throw new TenantRoutingError();
-      }
-      return value;
-    }
-    // Enterprise routing belongs to a later phase: refuse, never fall back.
+    case "HYPERDRIVE":
+      return bindingConnection(env.HYPERDRIVE);
     case "HYPERDRIVE_ENT_1":
+      return bindingConnection(env.HYPERDRIVE_ENT_1);
     case "HYPERDRIVE_ENT_2":
+      return bindingConnection(env.HYPERDRIVE_ENT_2);
     case "HYPERDRIVE_ENT_3":
-      throw new TenantRoutingError();
+      return bindingConnection(env.HYPERDRIVE_ENT_3);
     default:
       throw new TenantRoutingError();
   }
@@ -91,11 +100,22 @@ export function selectTenantConnection(input: {
   if (record.orgId !== context.orgId) throw new TenantRoutingError();
   if (!isActiveTenant(record)) throw new TenantRoutingError();
   if (!isSupportedTier(record.tier)) throw new TenantRoutingError();
-  if (record.tier === "enterprise") throw new TenantRoutingError();
-  if (record.databaseBinding !== "HYPERDRIVE") throw new TenantRoutingError();
+
+  // The context's tier was read from the registry earlier in this request. If
+  // the registry changed since, refuse rather than silently serve another tier.
+  if (context.tier !== record.tier) throw new TenantRoutingError();
+
+  // Defense in depth: the registry parser enforces this too, but routing never
+  // trusts a tier and a destination to be consistent on its own.
+  if (record.tier === "shared" && record.databaseBinding !== "HYPERDRIVE") {
+    throw new TenantRoutingError();
+  }
+  if (record.tier === "enterprise" && record.databaseBinding === "HYPERDRIVE") {
+    throw new TenantRoutingError();
+  }
 
   return {
     connectionString: selectBinding(env, record.databaseBinding),
-    tier: "shared",
+    tier: record.tier,
   };
 }

@@ -15,6 +15,7 @@ import {
   DEFAULT_ORGANIZATION_CURRENCY,
   DEFAULT_ORGANIZATION_TIMEZONE,
 } from "./organization-settings";
+import type { TenantStatus } from "./tenant-registry";
 
 export type Membership = {
   id: string;
@@ -34,6 +35,23 @@ export type OrganizationSettingsUpdate = {
   timezone?: string;
 };
 
+/**
+ * One company the caller has a membership in, as the stored rows describe it.
+ *
+ * This is a fact, not a permission decision: `server.ts` checks the roles and
+ * the registry status before it offers the company to the user.
+ */
+export type CompanyMembership = {
+  organizationId: string;
+  name: string;
+  /** Every role from this user's member rows for the company, unique and sorted. */
+  role: string;
+  /** How many member rows this user has for the company. More than one is a fault. */
+  membershipCount: number;
+  /** Registry status, or null when the company has no registry row. */
+  status: TenantStatus | null;
+};
+
 /** The safe, public part of a member's profile that an admin may see. */
 export type OrganizationMember = {
   userId: string;
@@ -41,6 +59,33 @@ export type OrganizationMember = {
   email: string;
   role: string;
   joinedAt: string;
+};
+
+/**
+ * One member row that a removal may target, with only public fields.
+ *
+ * More than one row for the same user in one company is a duplicate, and the
+ * caller must refuse it rather than delete one and leave the other.
+ */
+export type MemberRemovalTarget = {
+  id: string;
+  userId: string;
+  email: string;
+  role: string;
+};
+
+/**
+ * Input to the conditional removal. Every value comes from verified
+ * authentication or from the validated target row, never from tool input
+ * beyond the target's user ID.
+ */
+export type MemberRemoval = {
+  memberId: string;
+  organizationId: string;
+  userId: string;
+  /** The target row's exact stored role, so a concurrent role change fails the delete. */
+  expectedRole: string;
+  actorUserId: string;
 };
 
 export type PersonalCompanyResult =
@@ -62,6 +107,23 @@ const LIST_MEMBERSHIPS = `
   ORDER BY m."createdAt" ASC, m."id" ASC
 `;
 
+// The caller's own rows only: `m."userId"` is bound from verified
+// authentication, never from tool input. The registry is joined only to read
+// the company's status; a company without a row still appears, with null.
+const LIST_COMPANIES = `
+  SELECT
+    m."organizationId" AS "organizationId",
+    o."name" AS "name",
+    m."role" AS "role",
+    m."createdAt" AS "joinedAt",
+    t."status" AS "status"
+  FROM "member" m
+  JOIN "organization" o ON o."id" = m."organizationId"
+  LEFT JOIN "tenants" t ON t."org_id" = m."organizationId"
+  WHERE m."userId" = ?
+  ORDER BY m."createdAt" ASC, m."id" ASC
+`;
+
 // Only the public profile fields an admin needs. Never join `account`,
 // `session` or any OAuth table: those hold passwords and tokens.
 const LIST_ORGANIZATION_MEMBERS = `
@@ -75,6 +137,78 @@ const LIST_ORGANIZATION_MEMBERS = `
   JOIN "user" u ON u."id" = m."userId"
   WHERE m."organizationId" = ?
   ORDER BY m."createdAt" ASC, m."id" ASC
+`;
+
+// Scoped by the verified organization and the requested user, so a member ID
+// from another company can never be found.
+const FIND_MEMBER_ROWS = `
+  SELECT
+    m."id" AS "id",
+    m."userId" AS "userId",
+    u."email" AS "email",
+    m."role" AS "role"
+  FROM "member" m
+  JOIN "user" u ON u."id" = m."userId"
+  WHERE m."organizationId" = ? AND m."userId" = ?
+  ORDER BY m."createdAt" ASC, m."id" ASC
+`;
+
+/**
+ * One conditional DELETE, so the checks and the removal cannot be separated.
+ *
+ * It deletes only when all of these still hold at delete time:
+ * - the row is the exact target row (id, company, user and its unchanged role);
+ * - the target is not the actor;
+ * - the actor still has a member row in this company as owner or admin;
+ * - if the target is an owner, the actor is an owner and another owner remains;
+ * - if the target is an admin, another admin remains.
+ *
+ * SQLite executes one statement atomically, and D1 sends writes to one primary
+ * database where they are serialized. A second removal therefore runs after
+ * this one, sees the new counts and is refused if it would remove the last
+ * owner or admin. This is statement-level atomicity, not a multi-statement
+ * transaction.
+ */
+const REMOVE_MEMBER = `
+  DELETE FROM "member"
+  WHERE "id" = ?
+    AND "organizationId" = ?
+    AND "userId" = ?
+    AND "userId" <> ?
+    AND "role" = ?
+    AND EXISTS (
+      SELECT 1 FROM "member" AS "actor"
+      WHERE "actor"."organizationId" = "member"."organizationId"
+        AND "actor"."userId" = ?
+        AND (
+          instr(',' || replace("actor"."role", ' ', '') || ',', ',owner,') > 0
+          OR instr(',' || replace("actor"."role", ' ', '') || ',', ',admin,') > 0
+        )
+    )
+    AND (
+      instr(',' || replace("member"."role", ' ', '') || ',', ',owner,') = 0
+      OR (
+        EXISTS (
+          SELECT 1 FROM "member" AS "owner_actor"
+          WHERE "owner_actor"."organizationId" = "member"."organizationId"
+            AND "owner_actor"."userId" = ?
+            AND instr(',' || replace("owner_actor"."role", ' ', '') || ',', ',owner,') > 0
+        )
+        AND (
+          SELECT COUNT(*) FROM "member" AS "owner_peer"
+          WHERE "owner_peer"."organizationId" = "member"."organizationId"
+            AND instr(',' || replace("owner_peer"."role", ' ', '') || ',', ',owner,') > 0
+        ) > 1
+      )
+    )
+    AND (
+      instr(',' || replace("member"."role", ' ', '') || ',', ',admin,') = 0
+      OR (
+        SELECT COUNT(*) FROM "member" AS "admin_peer"
+        WHERE "admin_peer"."organizationId" = "member"."organizationId"
+          AND instr(',' || replace("admin_peer"."role", ' ', '') || ',', ',admin,') > 0
+      ) > 1
+    )
 `;
 
 const FIRST_ORGANIZATION = `
@@ -139,11 +273,32 @@ export type TenantStore = {
   /** Every membership of one user, oldest first. */
   listMemberships(userId: string): Promise<Membership[]>;
   /**
+   * Every company the user has a membership in, one entry per company, with
+   * the registry status. Scoped only by the user ID from verified
+   * authentication. The caller decides which entries are usable.
+   */
+  listCompanies(userId: string): Promise<CompanyMembership[]>;
+  /**
    * Everyone in one company, one entry per person. The company must come from
    * verified authentication. If a person has duplicate membership rows, their
    * roles are combined instead of returning the same person twice.
    */
   listOrganizationMembers(organizationId: string): Promise<OrganizationMember[]>;
+  /**
+   * Every member row for one user inside one verified company. Empty means no
+   * such member; more than one row is a duplicate the caller must refuse.
+   */
+  findMemberRows(
+    organizationId: string,
+    userId: string,
+  ): Promise<MemberRemovalTarget[]>;
+  /**
+   * Deletes exactly one member row if, at that moment, the actor is still an
+   * owner or admin of the company, the target is not an owner unless the actor
+   * is one, and the target is not the last owner or admin. Returns true only
+   * when one row was deleted.
+   */
+  removeMember(input: MemberRemoval): Promise<boolean>;
   /** Every membership row for one user and company. More than one is a fault. */
   findMemberships(userId: string, organizationId: string): Promise<Membership[]>;
   /** The user's first company, or undefined when they have none. */
@@ -174,6 +329,55 @@ export function createTenantStore(db: D1Database): TenantStore {
     async listMemberships(userId) {
       const result = await db.prepare(LIST_MEMBERSHIPS).bind(userId).all<Membership>();
       return result.results;
+    },
+
+    async listCompanies(userId) {
+      const result = await db.prepare(LIST_COMPANIES).bind(userId).all<{
+        organizationId: string;
+        name: string;
+        role: string;
+        joinedAt: string;
+        status: TenantStatus | null;
+      }>();
+
+      // `member` has no unique (organizationId, userId) constraint, so a race
+      // can leave two rows for one company. Return one entry per company with
+      // every role and the row count, so the caller can refuse an ambiguous
+      // membership instead of silently picking one of its roles.
+      const byOrganization = new Map<
+        string,
+        { company: CompanyMembership; roles: Set<string> }
+      >();
+
+      for (const row of result.results) {
+        const roles = row.role
+          .split(",")
+          .map((role) => role.trim())
+          .filter(Boolean);
+        const existing = byOrganization.get(row.organizationId);
+
+        if (!existing) {
+          byOrganization.set(row.organizationId, {
+            company: {
+              organizationId: row.organizationId,
+              name: row.name,
+              role: "",
+              membershipCount: 1,
+              status: row.status,
+            },
+            roles: new Set(roles),
+          });
+          continue;
+        }
+
+        existing.company.membershipCount += 1;
+        for (const role of roles) existing.roles.add(role);
+      }
+
+      return [...byOrganization.values()].map(({ company, roles }) => ({
+        ...company,
+        role: [...roles].sort().join(","),
+      }));
     },
 
     async listOrganizationMembers(organizationId) {
@@ -226,6 +430,34 @@ export function createTenantStore(db: D1Database): TenantStore {
         .bind(userId, organizationId)
         .all<Membership>();
       return result.results;
+    },
+
+    async findMemberRows(organizationId, userId) {
+      const result = await db
+        .prepare(FIND_MEMBER_ROWS)
+        .bind(organizationId, userId)
+        .all<MemberRemovalTarget>();
+      return result.results;
+    },
+
+    async removeMember(input) {
+      const result = await db
+        .prepare(REMOVE_MEMBER)
+        .bind(
+          input.memberId,
+          input.organizationId,
+          input.userId,
+          input.actorUserId,
+          input.expectedRole,
+          input.actorUserId,
+          input.actorUserId,
+        )
+        .run();
+
+      // The id is a primary key, so a successful conditional delete changes
+      // exactly one row. Anything else means a condition failed (or the row
+      // changed): report failure, never success.
+      return result.meta.changes === 1;
     },
 
     async firstOrganizationId(userId) {
