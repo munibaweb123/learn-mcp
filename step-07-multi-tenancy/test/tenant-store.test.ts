@@ -138,9 +138,11 @@ describe("TenantStore.removeMember", () => {
     userId: "user-2",
     expectedRole: "member",
     actorUserId: "user-1",
+    actorMembershipId: "member-1",
+    actorRoleSnapshot: "admin",
   };
 
-  it("binds the verified company, actor, target and expected role", async () => {
+  it("binds the verified company, actor snapshot, target and expected role", async () => {
     const { database, statements } = fakeD1([], undefined, 1);
 
     expect(await createTenantStore(database).removeMember(input)).toBe(true);
@@ -151,20 +153,65 @@ describe("TenantStore.removeMember", () => {
       "user-2",
       "user-1",
       "member",
+      "member-1",
       "user-1",
+      "admin",
       "user-1",
     ]);
     const sql = statements[0]?.sql ?? "";
-    // Organization scope, self-removal, and the actor's current role.
+    // Organization scope, self-removal, and the exact actor snapshot.
     expect(sql).toContain('"organizationId" = ?');
     expect(sql).toContain('"userId" <> ?');
+    expect(sql).toContain('"actor"."id" = ?');
     expect(sql).toContain('"actor"."userId" = ?');
+    expect(sql).toContain('"actor"."role" = ?');
+    // Registry status is part of the same statement.
+    expect(sql).toContain('"tenant"."org_id" = "member"."organizationId"');
+    expect(sql).toContain('"tenant"."status" = \'active\'');
     // Last-owner and last-admin protection, correlated to this company only.
     expect(sql).toContain(',owner,');
     expect(sql).toContain(',admin,');
     expect(sql).toContain('"owner_peer"."organizationId" = "member"."organizationId"');
     expect(sql).toContain('"admin_peer"."organizationId" = "member"."organizationId"');
     expect(sql.match(/\) > 1/g)).toHaveLength(2);
+  });
+
+  it("does not parse the actor role approximately", async () => {
+    const { database, statements } = fakeD1([], undefined, 1);
+
+    await createTenantStore(database).removeMember(input);
+
+    const sql = statements[0]?.sql ?? "";
+    const actorBlock =
+      sql.match(/SELECT 1 FROM "member" AS "actor"[\s\S]*?\)\s*\n/)?.[0] ?? "";
+    expect(actorBlock).not.toBe("");
+    expect(actorBlock).not.toMatch(/instr|replace/i);
+  });
+
+  // The recording fake does not execute SQL, so these cases simulate the
+  // database's zero-row result. The SQL-text test above proves the predicates
+  // that would produce it.
+  it.each([
+    ["membership id", { ...input, actorMembershipId: "member-9" }],
+    ["raw role", { ...input, actorRoleSnapshot: "owner" }],
+    ["organization", { ...input, organizationId: "org-2" }],
+    ["user", { ...input, actorUserId: "user-9" }],
+  ])("reports failure for a changed actor %s (simulated zero rows)", async (_label, changed) => {
+    const { database } = fakeD1([], undefined, 0);
+
+    expect(await createTenantStore(database).removeMember(changed)).toBe(false);
+  });
+
+  it("reports failure for a removed actor membership (simulated zero rows)", async () => {
+    const { database } = fakeD1([], undefined, 0);
+
+    expect(await createTenantStore(database).removeMember(input)).toBe(false);
+  });
+
+  it("reports failure for an inactive tenant (simulated zero rows)", async () => {
+    const { database } = fakeD1([], undefined, 0);
+
+    expect(await createTenantStore(database).removeMember(input)).toBe(false);
   });
 
   it("reports failure when the conditional delete changes no row", async () => {

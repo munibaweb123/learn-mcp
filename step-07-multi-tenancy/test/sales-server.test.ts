@@ -19,12 +19,24 @@ const auth: AuthInfo = {
   clientId: "test-client",
   scopes: ["mcp"],
   resource: new URL("https://example.com/mcp"),
-  extra: { userId: "user-1", orgId: "org-1", role: "admin" },
+  extra: {
+    userId: "user-1",
+    orgId: "org-1",
+    role: "admin",
+    membershipId: "member-1",
+    roleSnapshot: "admin",
+  },
 };
 
 const memberAuth: AuthInfo = {
   ...auth,
-  extra: { userId: "user-1", orgId: "org-1", role: "member" },
+  extra: {
+    userId: "user-1",
+    orgId: "org-1",
+    role: "member",
+    membershipId: "member-1",
+    roleSnapshot: "member",
+  },
 };
 
 const tenants: TenantStore = fakeTenants();
@@ -56,7 +68,7 @@ function fakeTenants(overrides: Partial<TenantStore> = {}): TenantStore {
       return undefined;
     },
     async updateOrganizationSettings() {
-      return undefined;
+      return { ok: false, reason: "not-found" } as const;
     },
     async ensurePersonalCompany() {
       return { ok: true, organizationId: "org-1" };
@@ -590,7 +602,13 @@ describe("sales MCP handlers", () => {
   describe("remove_member", () => {
     const ownerAuth: AuthInfo = {
       ...auth,
-      extra: { userId: "user-1", orgId: "org-1", role: "owner" },
+      extra: {
+        userId: "user-1",
+        orgId: "org-1",
+        role: "owner",
+        membershipId: "member-1",
+        roleSnapshot: "owner",
+      },
     };
 
     function target(overrides: Partial<MemberRemovalTarget> = {}): MemberRemovalTarget {
@@ -651,6 +669,8 @@ describe("sales MCP handlers", () => {
         userId: "user-2",
         expectedRole: "member",
         actorUserId: "user-1",
+        actorMembershipId: "member-1",
+        actorRoleSnapshot: "owner",
       });
     });
 
@@ -681,6 +701,57 @@ describe("sales MCP handlers", () => {
 
       expect(body.result?.isError).toBe(true);
       expect(findMemberRows).not.toHaveBeenCalled();
+    });
+
+    it("refuses when the membership snapshot is absent", async () => {
+      const { handler, findMemberRows, removeMember } = setup();
+      const noSnapshot: AuthInfo = {
+        ...auth,
+        extra: { userId: "user-1", orgId: "org-1", role: "admin" },
+      };
+
+      const body = await call(handler, noSnapshot);
+
+      expect(body.result?.isError).toBe(true);
+      expect(body.result?.content?.[0]?.text).toContain("no verified membership context");
+      expect(findMemberRows).not.toHaveBeenCalled();
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+
+    it("refuses an invalid membership snapshot", async () => {
+      const { handler, findMemberRows, removeMember } = setup();
+      const invalid: AuthInfo = {
+        ...auth,
+        extra: { ...auth.extra, roleSnapshot: "member" },
+      };
+
+      const body = await call(handler, invalid);
+
+      expect(body.result?.isError).toBe(true);
+      expect(findMemberRows).not.toHaveBeenCalled();
+      expect(removeMember).not.toHaveBeenCalled();
+    });
+
+    it("cannot override the actor snapshot through tool input", async () => {
+      const { handler, findMemberRows, removeMember } = setup();
+
+      const body = await post(
+        handler,
+        "tools/call",
+        {
+          name: "remove_member",
+          arguments: {
+            userId: "user-2",
+            actorMembershipId: "member-9",
+            actorRoleSnapshot: "owner",
+          },
+        },
+        auth,
+      );
+
+      expect(body.result?.isError === true || body.error !== undefined).toBe(true);
+      expect(findMemberRows).not.toHaveBeenCalled();
+      expect(removeMember).not.toHaveBeenCalled();
     });
 
     it("refuses self-removal", async () => {

@@ -7,11 +7,11 @@ import {
 } from "./organization-settings";
 import { SALES_QUESTIONS, salesQuestionTitle, type SalesStore } from "./sales-store";
 import type { SettingsCache } from "./settings-cache";
-import { parseMembershipRoles } from "./tenant";
+import { parseMembershipRoles, readMembershipSnapshot } from "./tenant";
 import type {
   CompanyMembership,
   OrganizationMember,
-  OrganizationSettings,
+  OrganizationSettingsWriteResult,
   TenantStore,
 } from "./tenant-store";
 
@@ -600,6 +600,15 @@ export function createServer(deps: ServerDeps): McpServer {
         );
       }
 
+      // The snapshot comes only from the trusted AuthInfo.extra. Without it the
+      // write cannot be tied to the membership row that was authorized.
+      const snapshot = readMembershipSnapshot(deps.auth?.extra);
+      if (!snapshot) {
+        return toolError(
+          "This request has no verified membership context, so company settings cannot be changed. Sign in again and retry. Nothing was changed.",
+        );
+      }
+
       // The input schema already checks types, but the handler never relies on
       // a client-side or transport-side check for a write.
       if (currency === undefined && timezone === undefined) {
@@ -628,9 +637,17 @@ export function createServer(deps: ServerDeps): McpServer {
       if (currency !== undefined) values.currency = currency;
       if (timezone !== undefined) values.timezone = timezone;
 
-      let saved: OrganizationSettings | undefined;
+      let outcome: OrganizationSettingsWriteResult | undefined;
       try {
-        saved = await deps.tenants.updateOrganizationSettings(caller.orgId, values);
+        outcome = await deps.tenants.updateOrganizationSettings(
+          caller.orgId,
+          values,
+          {
+            userId: caller.userId,
+            membershipId: snapshot.membershipId,
+            roleSnapshot: snapshot.roleSnapshot,
+          },
+        );
       } catch (error) {
         console.error(
           "[settings] update_company_settings failed:",
@@ -641,11 +658,27 @@ export function createServer(deps: ServerDeps): McpServer {
         );
       }
 
-      if (!saved) {
+      if (!outcome) {
         return toolError(
           "No company settings were found for your company, so nothing was updated. Ask a company administrator to check it.",
         );
       }
+
+      if (!outcome.ok) {
+        if (outcome.reason === "forbidden") {
+          // The role or tenant status changed after the request gate. Do not
+          // say which check failed: that would reveal membership details.
+          return toolError(
+            "Admin permission required (403): only a current owner or admin of an active company can change company settings. Ask an owner or admin of your company for help. Nothing was changed.",
+          );
+        }
+
+        return toolError(
+          "No company settings were found for your company, so nothing was updated. Ask a company administrator to check it.",
+        );
+      }
+
+      const saved = outcome.settings;
 
       const savedText = `currency ${saved.currency}, time zone ${saved.timezone}`;
 
@@ -858,6 +891,16 @@ export function createServer(deps: ServerDeps): McpServer {
         );
       }
 
+      // The snapshot comes only from the trusted AuthInfo.extra. The DELETE
+      // rechecks this exact row, so a concurrent role or membership change
+      // cannot reuse the earlier authorization decision.
+      const snapshot = readMembershipSnapshot(deps.auth?.extra);
+      if (!snapshot) {
+        return toolError(
+          "This request has no verified membership context, so a member cannot be removed. Sign in again and retry. Nothing was changed.",
+        );
+      }
+
       if (targetUserId === caller.userId) {
         return toolError(
           "You cannot remove yourself with this tool. Ask another owner or admin of your company if you need to leave. Nothing was changed.",
@@ -924,6 +967,8 @@ export function createServer(deps: ServerDeps): McpServer {
           userId: target.userId,
           expectedRole: target.role,
           actorUserId: caller.userId,
+          actorMembershipId: snapshot.membershipId,
+          actorRoleSnapshot: snapshot.roleSnapshot,
         });
       } catch (error) {
         console.error("[members] remove_member failed:", safeDatabaseLogFields(error));

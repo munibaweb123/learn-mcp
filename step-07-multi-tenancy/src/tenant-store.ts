@@ -36,6 +36,24 @@ export type OrganizationSettingsUpdate = {
 };
 
 /**
+ * The membership row captured when the request was authorized. Every value
+ * comes from the trusted request context, never from tool input.
+ */
+export type OrganizationSettingsActor = {
+  userId: string;
+  membershipId: string;
+  roleSnapshot: string;
+};
+
+/**
+ * The outcome of a settings write. `not-found` and `forbidden` are deliberately
+ * separate: stale authorization must never be reported as a missing company.
+ */
+export type OrganizationSettingsWriteResult =
+  | { ok: true; settings: OrganizationSettings }
+  | { ok: false; reason: "not-found" | "forbidden" };
+
+/**
  * One company the caller has a membership in, as the stored rows describe it.
  *
  * This is a fact, not a permission decision: `server.ts` checks the roles and
@@ -86,6 +104,10 @@ export type MemberRemoval = {
   /** The target row's exact stored role, so a concurrent role change fails the delete. */
   expectedRole: string;
   actorUserId: string;
+  /** The actor membership row captured at authorization. */
+  actorMembershipId: string;
+  /** That row's raw role value, unchanged. */
+  actorRoleSnapshot: string;
 };
 
 export type PersonalCompanyResult =
@@ -178,12 +200,15 @@ const REMOVE_MEMBER = `
     AND "role" = ?
     AND EXISTS (
       SELECT 1 FROM "member" AS "actor"
-      WHERE "actor"."organizationId" = "member"."organizationId"
+      WHERE "actor"."id" = ?
+        AND "actor"."organizationId" = "member"."organizationId"
         AND "actor"."userId" = ?
-        AND (
-          instr(',' || replace("actor"."role", ' ', '') || ',', ',owner,') > 0
-          OR instr(',' || replace("actor"."role", ' ', '') || ',', ',admin,') > 0
-        )
+        AND "actor"."role" = ?
+    )
+    AND EXISTS (
+      SELECT 1 FROM "tenants" AS "tenant"
+      WHERE "tenant"."org_id" = "member"."organizationId"
+        AND "tenant"."status" = 'active'
     )
     AND (
       instr(',' || replace("member"."role", ' ', '') || ',', ',owner,') = 0
@@ -308,13 +333,17 @@ export type TenantStore = {
     organizationId: string,
   ): Promise<OrganizationSettings | undefined>;
   /**
-   * Saves the supplied display settings for exactly one company and returns
-   * what is now stored, or undefined when that company does not exist.
+   * Saves the supplied display settings for exactly one company and returns the
+   * stored result. The write succeeds only while the captured membership row
+   * still exists with the same organization, user and raw role, and the
+   * organization is still active in the registry; otherwise it reports
+   * `forbidden`. A company that does not exist reports `not-found`.
    */
   updateOrganizationSettings(
     organizationId: string,
     values: OrganizationSettingsUpdate,
-  ): Promise<OrganizationSettings | undefined>;
+    actor: OrganizationSettingsActor,
+  ): Promise<OrganizationSettingsWriteResult>;
   /**
    * Creates the user's personal company and admin membership if they are
    * missing, then reads both back. It reports success only when exactly one
@@ -449,7 +478,9 @@ export function createTenantStore(db: D1Database): TenantStore {
           input.userId,
           input.actorUserId,
           input.expectedRole,
+          input.actorMembershipId,
           input.actorUserId,
+          input.actorRoleSnapshot,
           input.actorUserId,
         )
         .run();
@@ -476,7 +507,7 @@ export function createTenantStore(db: D1Database): TenantStore {
       return row ?? undefined;
     },
 
-    async updateOrganizationSettings(organizationId, values) {
+    async updateOrganizationSettings(organizationId, values, actor) {
       // Column names come from this fixed list, never from the caller; the
       // values are bound as parameters.
       const assignments: string[] = [];
@@ -488,23 +519,60 @@ export function createTenantStore(db: D1Database): TenantStore {
         parameters.push(value);
       }
 
-      if (assignments.length === 0) return undefined;
+      if (assignments.length === 0) {
+        return { ok: false, reason: "not-found" };
+      }
 
+      // One statement, so the authorization decision cannot be separated from
+      // the write. The membership row must be the exact one captured at the
+      // gate: same id, organization, user and raw role. A role change, a
+      // removed row or an inactive tenant affects zero rows. No role parsing
+      // happens here.
       const result = await db
         .prepare(
-          `UPDATE "organization" SET ${assignments.join(", ")} WHERE "id" = ?`,
+          `UPDATE "organization" AS o
+           SET ${assignments.join(", ")}
+           WHERE o."id" = ?
+             AND EXISTS (
+               SELECT 1 FROM "member" AS actor
+               WHERE actor."id" = ?
+                 AND actor."organizationId" = o."id"
+                 AND actor."userId" = ?
+                 AND actor."role" = ?
+             )
+             AND EXISTS (
+               SELECT 1 FROM "tenants" AS t
+               WHERE t."org_id" = o."id" AND t."status" = 'active'
+             )`,
         )
-        .bind(...parameters, organizationId)
+        .bind(
+          ...parameters,
+          organizationId,
+          actor.membershipId,
+          actor.userId,
+          actor.roleSnapshot,
+        )
         .run();
 
-      // No matching row: report it as missing instead of pretending to save.
-      if (result.meta.changes === 0) return undefined;
+      if (result.meta.changes === 0) {
+        // Classify only for the message. The write itself already failed as a
+        // whole, so this read cannot grant anything.
+        const existing = await db
+          .prepare(ORGANIZATION_SETTINGS)
+          .bind(organizationId)
+          .first<OrganizationSettings>();
+        return existing
+          ? { ok: false, reason: "forbidden" }
+          : { ok: false, reason: "not-found" };
+      }
 
       const row = await db
         .prepare(ORGANIZATION_SETTINGS)
         .bind(organizationId)
         .first<OrganizationSettings>();
-      return row ?? undefined;
+      return row
+        ? { ok: true, settings: row }
+        : { ok: false, reason: "not-found" };
     },
 
     async ensurePersonalCompany(userId, userName) {

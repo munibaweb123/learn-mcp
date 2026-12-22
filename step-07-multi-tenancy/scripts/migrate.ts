@@ -39,8 +39,8 @@ type StepTarget = Exclude<MigrationTarget, "test" | "local-test">;
  * must not decide which branch a migration writes to.
  */
 const TARGET_IDENTITY: Record<StepTarget, { database: string; branch: string }> = {
-  development: { database: "neondb", branch: "br-holy-cell-biegbctm" },
-  production: { database: "neondb", branch: "br-falling-violet-bit3p33b" },
+  development: { database: "neondb", branch: "br-jolly-flower-biofip99" },
+  production: { database: "neondb", branch: "br-soft-dew-bik6lqbt" },
 };
 
 /** Read-only identity probe: no transaction, no lock and no write. */

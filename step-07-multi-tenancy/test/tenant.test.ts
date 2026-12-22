@@ -64,7 +64,14 @@ describe("resolveTenantContext", () => {
     const result = await resolve({});
     expect(result).toEqual({
       ok: true,
-      context: { orgId: "org-1", userId: "user-1", role: "member", tier: "shared" },
+      context: {
+        orgId: "org-1",
+        userId: "user-1",
+        role: "member",
+        tier: "shared",
+        membershipId: "member-0",
+        roleSnapshot: "member",
+      },
       record: record(),
     });
   });
@@ -106,7 +113,14 @@ describe("resolveTenantContext", () => {
 
     expect(result).toEqual({
       ok: true,
-      context: { orgId: "org-1", userId: "user-1", role: "member", tier: "shared" },
+      context: {
+        orgId: "org-1",
+        userId: "user-1",
+        role: "member",
+        tier: "shared",
+        membershipId: "member-0",
+        roleSnapshot: "member",
+      },
       record: record(),
     });
   });

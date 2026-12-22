@@ -777,10 +777,10 @@ describe("migration range execution", () => {
 
 describe("branch identity preflight", () => {
   const developmentIdentity: IdentityResponse = {
-    rows: [{ database_name: "neondb", branch_id: "br-holy-cell-biegbctm" }],
+    rows: [{ database_name: "neondb", branch_id: "br-jolly-flower-biofip99" }],
   };
   const productionIdentity: IdentityResponse = {
-    rows: [{ database_name: "neondb", branch_id: "br-falling-violet-bit3p33b" }],
+    rows: [{ database_name: "neondb", branch_id: "br-soft-dew-bik6lqbt" }],
   };
 
   function textsOf(calls: Array<{ text: string }>): string[] {
@@ -932,7 +932,7 @@ describe("branch identity preflight", () => {
         "wrong database",
         {
           rows: [
-            { database_name: "otherdb", branch_id: "br-holy-cell-biegbctm" },
+            { database_name: "otherdb", branch_id: "br-jolly-flower-biofip99" },
           ],
         },
       ],
@@ -1009,12 +1009,12 @@ describe("branch identity preflight", () => {
 
     expect(message).not.toContain("br-wrong-branch-123");
     expect(message).not.toContain("wrongdb");
-    expect(message).not.toContain("br-holy-cell-biegbctm");
+    expect(message).not.toContain("br-jolly-flower-biofip99");
   });
 
   it("uses the exact fixed message for a database mismatch", async () => {
     const { client } = fakeClient([], {
-      rows: [{ database_name: "otherdb", branch_id: "br-holy-cell-biegbctm" }],
+      rows: [{ database_name: "otherdb", branch_id: "br-jolly-flower-biofip99" }],
     });
 
     expect(
@@ -1089,7 +1089,7 @@ describe("CLI entry point wiring", () => {
 
   it("passes the parsed target into the migration path", async () => {
     const { client, calls } = fakeClient([], {
-      rows: [{ database_name: "neondb", branch_id: "br-holy-cell-biegbctm" }],
+      rows: [{ database_name: "neondb", branch_id: "br-jolly-flower-biofip99" }],
     });
 
     await main(["--target", "development", "--yes"], {
@@ -1110,7 +1110,7 @@ describe("CLI entry point wiring", () => {
 
     const seen: string[] = [];
     const { client } = fakeClient([], {
-      rows: [{ database_name: "neondb", branch_id: "br-holy-cell-biegbctm" }],
+      rows: [{ database_name: "neondb", branch_id: "br-jolly-flower-biofip99" }],
     });
 
     try {

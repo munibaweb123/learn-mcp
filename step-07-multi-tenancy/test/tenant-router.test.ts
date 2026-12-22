@@ -28,6 +28,8 @@ function context(overrides: Partial<TenantContext> = {}): TenantContext {
     userId: "user-1",
     role: "member",
     tier: "shared",
+    membershipId: "member-1",
+    roleSnapshot: "member",
     ...overrides,
   };
 }

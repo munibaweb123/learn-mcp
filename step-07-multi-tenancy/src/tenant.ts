@@ -21,6 +21,10 @@ export type TenantContext = {
   userId: string;
   role: string;
   tier: TenantTier;
+  /** The exact membership row the role was read from. */
+  membershipId: string;
+  /** That row's raw role value, unchanged, for a write-boundary comparison. */
+  roleSnapshot: string;
 };
 
 /** Identity taken only from a verified token's claims. */
@@ -108,6 +112,49 @@ export function parseMembershipRoles(value: unknown): string[] {
   return [...roles].sort();
 }
 
+/** The membership row identity captured when the request was authorized. */
+export type MembershipSnapshot = {
+  membershipId: string;
+  roleSnapshot: string;
+};
+
+/** Membership IDs are opaque server values, never tool input. */
+const SAFE_MEMBERSHIP_ID = /^[A-Za-z0-9._~-]{1,128}$/;
+
+/**
+ * Reads the captured membership snapshot from a trusted `AuthInfo.extra`.
+ *
+ * The raw role must parse to the same role set as the normalized role already
+ * in the context, so the snapshot provably describes the row that was
+ * authorized. It is never read from tool arguments, headers or metadata.
+ */
+export function readMembershipSnapshot(
+  extra: Record<string, unknown> | null | undefined,
+): MembershipSnapshot | undefined {
+  const membershipId = extra?.membershipId;
+  const roleSnapshot = extra?.roleSnapshot;
+
+  if (
+    typeof membershipId !== "string" ||
+    !SAFE_MEMBERSHIP_ID.test(membershipId) ||
+    typeof roleSnapshot !== "string" ||
+    roleSnapshot.length === 0
+  ) {
+    return undefined;
+  }
+
+  const authorizedRoles = parseMembershipRoles(extra?.role);
+  const snapshotRoles = parseMembershipRoles(roleSnapshot);
+  if (
+    authorizedRoles.length === 0 ||
+    snapshotRoles.join(",") !== authorizedRoles.join(",")
+  ) {
+    return undefined;
+  }
+
+  return { membershipId, roleSnapshot };
+}
+
 /** A refused tenant-scoped name. The message never includes the bad value. */
 export class TenantKeyError extends Error {
   constructor(message = "A tenant key segment is invalid.") {
@@ -187,7 +234,18 @@ export function readTenantContext(
   // resolveTenantContext stores the normalized form; anything else was altered.
   if (roles.join(",") !== extra.role) return undefined;
 
-  return { userId, orgId, role: roles.join(","), tier: extra.tier };
+  // The membership snapshot must describe the same row that produced the role.
+  const snapshot = readMembershipSnapshot(extra);
+  if (!snapshot) return undefined;
+
+  return {
+    userId,
+    orgId,
+    role: roles.join(","),
+    tier: extra.tier,
+    membershipId: snapshot.membershipId,
+    roleSnapshot: snapshot.roleSnapshot,
+  };
 }
 
 /**
@@ -214,7 +272,10 @@ export async function resolveTenantContext(input: {
   if (memberships.length === 0) return deny("no-membership");
   if (memberships.length > 1) return deny("ambiguous-membership");
 
-  const roles = parseMembershipRoles(memberships[0]?.role);
+  const membership = memberships[0];
+  if (!membership) return deny("no-membership");
+
+  const roles = parseMembershipRoles(membership.role);
   if (roles.length === 0 || roles.some((role) => !SUPPORTED_ROLES.has(role))) {
     return deny("unsupported-role");
   }
@@ -234,7 +295,14 @@ export async function resolveTenantContext(input: {
 
   return {
     ok: true,
-    context: { orgId, userId, role: roles.join(","), tier: record.tier },
+    context: {
+      orgId,
+      userId,
+      role: roles.join(","),
+      tier: record.tier,
+      membershipId: membership.id,
+      roleSnapshot: membership.role,
+    },
     record,
   };
 }

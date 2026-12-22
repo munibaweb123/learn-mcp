@@ -73,8 +73,14 @@ Schema-per-company is documented as the middle option but not used.
   `src/db/client.ts`).
 - Deferred integrity validators are guarded so they cannot pass vacuously under RLS
   (migration 0021).
-- The Worker connects as a dedicated role with `NOBYPASSRLS`, no memberships and no object
-  ownership (migration 0023), and PUBLIC EXECUTE is revoked from application functions (0024).
+- The Worker connects as a dedicated role with `NOBYPASSRLS`, no membership in any other role
+  and no object ownership (migration 0023), and PUBLIC EXECUTE is revoked from application
+  functions (0024). On Neon, migration 0025 pins the one platform-created incoming membership:
+  the current database owner (`neondb_owner`) holds `mcp_connector` with `admin_option = true`,
+  `inherit_option = false`, `set_option = false`, granted by `cloud_admin`. Every other incoming
+  or outgoing membership fails the migration. Because `inherit_option` and `set_option` are
+  false, the owner cannot act as the connector or inherit its grants; the residual risk is that
+  `admin_option` lets the owner delegate the connector role administratively.
 - Step 07 keeps this discipline and adds a single tenant module that every handler must use.
 
 ### Enterprise tier
@@ -460,11 +466,17 @@ with only a name fails deployment.
 
 | # | Question | Status |
 |---|---|---|
-| 1 | Does the installed Cloudflare runtime support the intended dynamic Hyperdrive routing (`env[bindingName]`)? | **NOT VERIFIED** — must be proven before the router is implemented |
+| 1 | Does the Workers runtime support dynamic Hyperdrive routing (`env[bindingName]`)? | **Not relied on.** The router uses an explicit static `switch` with literal binding access, so dynamic lookup does not need to be supported. |
 | 2 | Does the Free plan allow the required number of D1 and Hyperdrive resources (one shared + at least one dedicated Hyperdrive, one D1 auth database, KV)? | **NOT VERIFIED** — check current limits before phase 4 |
 | 3 | How will the dedicated Neon database, its role and its Hyperdrive configuration be provisioned securely? | **NOT VERIFIED** — needs a reviewed operator procedure |
 | 4 | How will Better Auth organization membership/roles be synchronized with the tenant registry? | **NOT VERIFIED** — needs a reconciliation design |
 | 5 | Can the migration runner safely manage every shared and dedicated database (locking, ordering, partial failure)? | **NOT VERIFIED** — needs a design and tests |
+
+Enterprise routing is implemented in source: `src/tenant-router.ts` selects exactly three
+declared slots (`HYPERDRIVE_ENT_1`, `HYPERDRIVE_ENT_2`, `HYPERDRIVE_ENT_3`) with a literal
+`switch`, and `cloudflare.config.ts` declares each slot only when its ID is supplied. This is
+source and local-test evidence only. No enterprise Neon database, Hyperdrive configuration or
+live RLS result exists yet, so it is not production evidence.
 
 No platform capability is assumed in this document. Each open question is resolved by a separate,
 authorized phase with evidence recorded here.

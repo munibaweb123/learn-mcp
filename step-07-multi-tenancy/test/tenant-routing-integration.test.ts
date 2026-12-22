@@ -60,7 +60,14 @@ async function whoami(token: string): Promise<Record<string, unknown>> {
 }
 
 describe("readTenantContext", () => {
-  const trusted = { orgId: "org-1", userId: "user-1", role: "member", tier: "shared" };
+  const trusted = {
+    orgId: "org-1",
+    userId: "user-1",
+    role: "member",
+    tier: "shared",
+    membershipId: "member-1",
+    roleSnapshot: "member",
+  };
 
   it("accepts a valid server-produced context", () => {
     expect(readTenantContext(trusted)).toEqual(trusted);
@@ -74,6 +81,11 @@ describe("readTenantContext", () => {
     expect(readTenantContext({ ...trusted, role: "Admin" })).toBeUndefined();
     expect(readTenantContext({ ...trusted, role: "member,admin" })).toBeUndefined();
     expect(readTenantContext({ ...trusted, tier: "pool" })).toBeUndefined();
+    expect(readTenantContext({ ...trusted, membershipId: "" })).toBeUndefined();
+    expect(readTenantContext({ ...trusted, roleSnapshot: "admin" })).toBeUndefined();
+    expect(
+      readTenantContext({ ...trusted, role: "admin", roleSnapshot: "admin,superuser" }),
+    ).toBeUndefined();
   });
 
   it("ignores extra client metadata", () => {

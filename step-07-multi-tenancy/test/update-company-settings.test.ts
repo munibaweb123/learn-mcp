@@ -16,21 +16,29 @@ import { createTenantStore } from "../src/tenant-store";
 import {
   createFakeD1,
   createFakeKV,
+  type MemberRow,
   type OrganizationRow,
   type RecordedStatement,
+  type TenantRow,
 } from "./helpers/fake-bindings";
 
 const ORG_A = "org-A";
 const ORG_B = "org-B";
 const START: OrganizationRow = { currency: "PKR", timezone: "Asia/Karachi" };
 
-function authFor(orgId = ORG_A, role = "admin", userId = "user-1"): AuthInfo {
+function authFor(
+  orgId = ORG_A,
+  role = "admin",
+  userId = "user-1",
+  membershipId = orgId === ORG_A ? "member-A" : "member-B",
+  roleSnapshot = role,
+): AuthInfo {
   return {
     token: "test-token",
     clientId: "test-client",
     scopes: ["mcp"],
     resource: new URL("https://example.com/mcp"),
-    extra: { userId, orgId, role },
+    extra: { userId, orgId, role, membershipId, roleSnapshot },
   };
 }
 
@@ -44,6 +52,8 @@ function fakeSalesRunner(): SalesRunner {
 
 type SetupOptions = {
   organizations?: Map<string, OrganizationRow>;
+  members?: MemberRow[];
+  tenants?: Map<string, TenantRow>;
   failD1?: boolean;
   failKvDelete?: boolean;
   initialKv?: Record<string, string>;
@@ -56,7 +66,25 @@ function setup(options: SetupOptions = {}) {
       [ORG_A, { ...START }],
       [ORG_B, { ...START }],
     ]);
-  const d1 = createFakeD1({ organizations, failUpdates: options.failD1 });
+  // Simulated D1 rows: the actor is an admin of both companies by default,
+  // and both companies are active. Tests override these to model a demotion,
+  // a removed membership or a suspended tenant.
+  const members = options.members ?? [
+    { id: "member-A", organizationId: ORG_A, userId: "user-1", role: "admin" },
+    { id: "member-B", organizationId: ORG_B, userId: "user-1", role: "admin" },
+  ];
+  const tenants =
+    options.tenants ??
+    new Map<string, TenantRow>([
+      [ORG_A, { status: "active" }],
+      [ORG_B, { status: "active" }],
+    ]);
+  const d1 = createFakeD1({
+    organizations,
+    members,
+    tenants,
+    failUpdates: options.failD1,
+  });
   const kv = createFakeKV({
     initial: options.initialKv,
     failDeletes: options.failKvDelete,
@@ -73,7 +101,14 @@ function setup(options: SetupOptions = {}) {
     { route: "/mcp" },
   );
 
-  return { handler, organizations, statements: d1.statements, kv };
+  return {
+    handler,
+    organizations,
+    members,
+    tenants,
+    statements: d1.statements,
+    kv,
+  };
 }
 
 function meta() {
@@ -164,7 +199,9 @@ describe("update_company_settings authorization", () => {
   });
 
   it("lets an owner update settings", async () => {
-    const app = setup();
+    const app = setup({
+      members: [{ id: "member-A", organizationId: ORG_A, userId: "user-1", role: "owner" }],
+    });
 
     const body = await call(app.handler, { timezone: "America/New_York" }, authFor(ORG_A, "owner"));
 
@@ -208,6 +245,164 @@ describe("update_company_settings authorization", () => {
   });
 });
 
+describe("update_company_settings write-boundary authorization (simulated D1)", () => {
+  function expectRefused(
+    app: ReturnType<typeof setup>,
+    body: JsonRpcBody,
+  ): void {
+    expect(body.result?.isError).toBe(true);
+    expect(text(body)).toContain("403");
+    expect(app.kv.deletes).toHaveLength(0);
+  }
+
+  it("lets an owner update while the D1 membership is still owner", async () => {
+    const app = setup({
+      members: [{ id: "member-A", organizationId: ORG_A, userId: "user-1", role: "owner" }],
+    });
+
+    const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "owner"));
+
+    expect(body.result?.isError).not.toBe(true);
+    expect(app.organizations.get(ORG_A)?.currency).toBe("USD");
+    expect(app.kv.deletes).toEqual([`org:${ORG_A}:settings`]);
+  });
+
+  it("lets an admin update while the D1 membership is still admin", async () => {
+    const app = setup({
+      members: [{ id: "member-A", organizationId: ORG_A, userId: "user-1", role: "admin" }],
+    });
+
+    const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "admin"));
+
+    expect(body.result?.isError).not.toBe(true);
+    expect(app.organizations.get(ORG_A)?.currency).toBe("USD");
+    expect(app.kv.deletes).toEqual([`org:${ORG_A}:settings`]);
+  });
+
+  it("refuses a demoted actor: zero changes and settings remain unchanged", async () => {
+    const app = setup({
+      members: [{ id: "member-A", organizationId: ORG_A, userId: "user-1", role: "member" }],
+    });
+    const before = { ...app.organizations.get(ORG_A)! };
+
+    const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "admin"));
+
+    expectRefused(app, body);
+    expect(app.organizations.get(ORG_A)).toEqual(before);
+  });
+
+  it("refuses when the membership ID changed", async () => {
+    const app = setup({
+      members: [{ id: "member-2", organizationId: ORG_A, userId: "user-1", role: "admin" }],
+    });
+    const before = { ...app.organizations.get(ORG_A)! };
+
+    const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "admin"));
+
+    expectRefused(app, body);
+    expect(app.organizations.get(ORG_A)).toEqual(before);
+  });
+
+  it("refuses when the membership organization or user association changed", async () => {
+    for (const changed of [
+      { organizationId: ORG_B },
+      { userId: "user-2" },
+    ]) {
+      const app = setup({
+        members: [
+          {
+            id: "member-A",
+            organizationId: ORG_A,
+            userId: "user-1",
+            role: "admin",
+            ...changed,
+          },
+        ],
+      });
+      const before = { ...app.organizations.get(ORG_A)! };
+
+      const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "admin"));
+
+      expectRefused(app, body);
+      expect(app.organizations.get(ORG_A)).toEqual(before);
+    }
+  });
+
+  it("refuses when the actor membership was removed", async () => {
+    const app = setup({ members: [] });
+    const before = { ...app.organizations.get(ORG_A)! };
+
+    const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "admin"));
+
+    expectRefused(app, body);
+    expect(app.organizations.get(ORG_A)).toEqual(before);
+  });
+
+  it("refuses when the tenant became inactive", async () => {
+    const app = setup({
+      tenants: new Map([
+        [ORG_A, { status: "suspended" }],
+        [ORG_B, { status: "active" }],
+      ]),
+    });
+    const before = { ...app.organizations.get(ORG_A)! };
+
+    const body = await call(app.handler, { currency: "USD" }, authFor(ORG_A, "admin"));
+
+    expectRefused(app, body);
+    expect(app.organizations.get(ORG_A)).toEqual(before);
+  });
+
+  it("distinguishes a missing organization from stale authorization", async () => {
+    const missing = setup({
+      organizations: new Map([[ORG_B, { ...START }]]),
+    });
+    const missingBody = await call(
+      missing.handler,
+      { currency: "USD" },
+      authFor(ORG_A, "admin"),
+    );
+
+    expect(missingBody.result?.isError).toBe(true);
+    expect(text(missingBody)).toContain("No company settings were found");
+    expect(text(missingBody)).not.toContain("403");
+
+    const stale = setup({
+      members: [{ id: "member-A", organizationId: ORG_A, userId: "user-1", role: "member" }],
+    });
+    const staleBody = await call(
+      stale.handler,
+      { currency: "USD" },
+      authFor(ORG_A, "admin"),
+    );
+
+    expect(staleBody.result?.isError).toBe(true);
+    expect(text(staleBody)).toContain("403");
+    expect(text(staleBody)).not.toContain("No company settings were found");
+  });
+
+  it("binds organization and actor IDs as SQL parameters", async () => {
+    const app = setup();
+
+    await call(app.handler, { currency: "USD" }, authFor(ORG_A));
+
+    const [update] = updates(app.statements);
+    expect(update).toBeDefined();
+    expect(update!.params.slice(-4)).toEqual([
+      ORG_A,
+      "member-A",
+      "user-1",
+      "admin",
+    ]);
+    expect(update!.sql).toContain("?");
+    expect(update!.sql).not.toContain(ORG_A);
+    expect(update!.sql).not.toContain("member-A");
+    expect(update!.sql).not.toContain("user-1");
+    expect(update!.sql).not.toContain("admin");
+    expect(update!.sql).toMatch(/EXISTS/);
+  });
+});
+
 describe("update_company_settings validation", () => {
   it.each([
     ["currency", { currency: "pkr" }],
@@ -247,6 +442,19 @@ describe("update_company_settings validation", () => {
     expect(app.organizations.get(ORG_B)).toEqual(before);
     expect(app.kv.deletes).toHaveLength(0);
   });
+  it("cannot override the membership snapshot through tool input", async () => {
+    const app = setup();
+
+    const body = await call(app.handler, {
+      currency: "USD",
+      membershipId: "member-B",
+      roleSnapshot: "owner",
+    });
+
+    expect(rejected(body)).toBe(true);
+    expect(updates(app.statements)).toHaveLength(0);
+    expect(app.kv.deletes).toHaveLength(0);
+  });
 });
 
 describe("update_company_settings tenant scoping", () => {
@@ -262,7 +470,12 @@ describe("update_company_settings tenant scoping", () => {
     });
     expect(app.organizations.get(ORG_B)).toEqual(otherBefore);
     for (const update of updates(app.statements)) {
-      expect(update.params[update.params.length - 1]).toBe(ORG_A);
+      expect(update.params.slice(-4)).toEqual([
+        ORG_A,
+        "member-A",
+        "user-1",
+        "admin",
+      ]);
     }
   });
 

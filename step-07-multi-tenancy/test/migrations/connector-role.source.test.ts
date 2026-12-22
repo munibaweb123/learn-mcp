@@ -121,6 +121,8 @@ describe("current Worker surface", () => {
         "describe_schema",
         "get_company_settings",
         "list_company_members",
+        "list_my_companies",
+        "remove_member",
         "update_company_settings",
         "whoami",
       ].sort(),

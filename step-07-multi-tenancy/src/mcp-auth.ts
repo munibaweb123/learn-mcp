@@ -132,7 +132,8 @@ export function protectMcpRequest(dependencies: ProtectMcpDependencies) {
         throw error;
       }
 
-      const { orgId, userId, role, tier } = resolution.context;
+      const { orgId, userId, role, tier, membershipId, roleSnapshot } =
+        resolution.context;
       const grantedScopes =
         typeof accessTokenClaims.scope === "string"
           ? accessTokenClaims.scope.split(" ").filter((scope) => scope.length > 0)
@@ -145,8 +146,9 @@ export function protectMcpRequest(dependencies: ProtectMcpDependencies) {
         expiresAt:
           typeof accessTokenClaims.exp === "number" ? accessTokenClaims.exp : undefined,
         resource: new URL(dependencies.resource),
-        // The trusted context only: org, user, current role and registry tier.
-        extra: { userId, orgId, role, tier },
+        // The trusted context only: org, user, current role, registry tier,
+        // and the exact membership row the role was read from.
+        extra: { userId, orgId, role, tier, membershipId, roleSnapshot },
       };
 
       try {
