@@ -251,6 +251,74 @@ describe("sales MCP handlers", () => {
     );
   });
 
+  it("keeps the summary text and adds the answer as JSON", async () => {
+    const sales = fakeSales();
+    const { handler } = makeHandler(sales);
+
+    const body = await post(handler, "tools/call", {
+      name: "answer_business_question",
+      arguments: { question: "monthly_revenue", limit: 5 },
+    });
+
+    const content = body.result?.content ?? [];
+    expect(content).toHaveLength(2);
+    expect(content[0]?.text).toBe("Monthly revenue returned 1 row(s) for your company.");
+
+    const json = content[1]?.text ?? "";
+    expect(() => JSON.parse(json)).not.toThrow();
+    expect(JSON.parse(json)).toEqual(body.result?.structuredContent);
+    expect(body.result?.structuredContent).toEqual({
+      question: "monthly_revenue",
+      rowCount: 1,
+      rows: [{ orgId: "org-1", options: { limit: 5 } }],
+    });
+  });
+
+  it("serializes an empty answer without inventing rows", async () => {
+    const sales = fakeSales({
+      async answerBusinessQuestion(_orgId, question) {
+        return { question, rowCount: 0, rows: [] };
+      },
+    });
+    const { handler } = makeHandler(sales);
+
+    const body = await post(handler, "tools/call", {
+      name: "answer_business_question",
+      arguments: { question: "monthly_revenue" },
+    });
+
+    expect(body.result?.structuredContent).toEqual({
+      question: "monthly_revenue",
+      rowCount: 0,
+      rows: [],
+    });
+    expect(JSON.parse(body.result?.content?.[1]?.text ?? "")).toEqual({
+      question: "monthly_revenue",
+      rowCount: 0,
+      rows: [],
+    });
+  });
+
+  it("keeps the recoverable error response unchanged", async () => {
+    const sales = fakeSales({
+      async answerBusinessQuestion() {
+        throw new Error("database exploded");
+      },
+    });
+    const { handler } = makeHandler(sales);
+
+    const body = await post(handler, "tools/call", {
+      name: "answer_business_question",
+      arguments: { question: "monthly_revenue" },
+    });
+
+    expect(body.result?.isError).toBe(true);
+    expect(body.result?.content).toHaveLength(1);
+    expect(body.result?.content?.[0]?.text).toContain("temporarily unavailable");
+    expect(body.result?.structuredContent).toBeUndefined();
+    expect(JSON.stringify(body)).not.toContain("database exploded");
+  });
+
   it("applies the default limit of 20", async () => {
     const sales = fakeSales();
     const { handler } = makeHandler(sales);

@@ -377,12 +377,12 @@ export function createServer(deps: ServerDeps): McpServer {
           (sales) => sales.answerBusinessQuestion(scope.orgId, question, { limit }),
           { readOnly: true },
         );
+        const summary = `${salesQuestionTitle(question)} returned ${answer.rowCount} row(s) for your company.`;
+
         return {
           content: [
-            {
-              type: "text",
-              text: `${salesQuestionTitle(question)} returned ${answer.rowCount} row(s) for your company.`,
-            },
+            { type: "text", text: summary },
+            { type: "text", text: JSON.stringify(answer) },
           ],
           structuredContent: answer,
         };
