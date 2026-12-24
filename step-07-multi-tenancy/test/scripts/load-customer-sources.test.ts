@@ -93,7 +93,7 @@ async function runWithClient(
 
 const DEVELOPMENT_IDENTITY = {
   database: "neondb",
-  branch: "br-holy-cell-biegbctm",
+  branch: "br-jolly-flower-biofip99",
 };
 
 /** No advisory lock and no read or write of the loader's tables. */

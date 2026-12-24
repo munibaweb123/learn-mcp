@@ -390,10 +390,10 @@ const SCHEMA_NOTE =
   "Structure only: schemas sales, sales_2nf and staging, no business rows. " +
   "sales.order_items keeps unit_price as the historical sale price, a deliberate exception to 3NF.";
 
-const SEED_SOURCE_ORG = "demo-company";
-const SEED_LOCK_KEY = 684322;
+export const SEED_SOURCE_ORG = "demo-company";
+export const SEED_LOCK_KEY = 684322;
 
-const SEED_SUMMARY_SQL = `
+export const SEED_SUMMARY_SQL = `
   SELECT
     (SELECT COUNT(*)::int FROM staging.flat_sales WHERE org_id = $1) AS flat_sales,
     (SELECT COUNT(*)::int FROM staging.sales_lines WHERE org_id = $1) AS sales_lines,
@@ -611,7 +611,7 @@ function readSeedSummary(row: Record<string, unknown>): SeedSummary {
   };
 }
 
-function summaryHasRows(summary: SeedSummary): boolean {
+export function summaryHasRows(summary: SeedSummary): boolean {
   return (
     summary.flatSales +
       summary.salesLines +
@@ -797,7 +797,7 @@ const SEED_FINGERPRINT_SQL: Record<SeedFingerprintTable, string> = {
   `,
 };
 
-function sameSeedFingerprint(a: SeedFingerprint, b: SeedFingerprint): boolean {
+export function sameSeedFingerprint(a: SeedFingerprint, b: SeedFingerprint): boolean {
   return SEED_FINGERPRINT_TABLES.every((table) => {
     const left = a[table];
     const right = b[table];
@@ -808,7 +808,7 @@ function sameSeedFingerprint(a: SeedFingerprint, b: SeedFingerprint): boolean {
   });
 }
 
-async function readSeedFingerprint(
+export async function readSeedFingerprint(
   client: SeedQueryClient,
   orgId: string,
 ): Promise<SeedFingerprint> {
@@ -824,7 +824,7 @@ async function readSeedFingerprint(
   return fingerprint;
 }
 
-async function readSeedSummaryFor(
+export async function readSeedSummaryFor(
   client: SeedQueryClient,
   orgId: string,
 ): Promise<SeedSummary> {
