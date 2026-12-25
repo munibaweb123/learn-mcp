@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * Source-level checks for 0023. It parses the migration's actual statements
+ * Source-level checks for 0023 and 0026. It parses the migration's actual statements
  * (attributes, grant entries) instead of only searching for keywords.
  */
 
@@ -73,7 +73,7 @@ describe("0023 mcp_connector role", () => {
     );
   });
 
-  it("grants exactly the privileges of the current Worker SQL", () => {
+  it("grants exactly the privileges of the original sales queries", () => {
     expect(parsedGrants()).toEqual(EXPECTED_GRANTS);
   });
 
@@ -108,7 +108,7 @@ describe("0023 mcp_connector role", () => {
 });
 
 describe("current Worker surface", () => {
-  it("registers the expected tools, with only the approved settings write", () => {
+  it("registers only approved tools, with no PostgreSQL sales writes", () => {
     const server = readFileSync(path.join(ROOT, "src/server.ts"), "utf8");
     const names = [...server.matchAll(/registerTool\(\s*\n?\s*"([a-z_]+)"/g)].map(
       (match) => match[1],
@@ -120,6 +120,7 @@ describe("current Worker surface", () => {
         "compare_designs",
         "describe_schema",
         "get_company_settings",
+        "invite_member",
         "list_company_members",
         "list_my_companies",
         "remove_member",
@@ -127,7 +128,7 @@ describe("current Worker surface", () => {
         "whoami",
       ].sort(),
     );
-    // The only write-named tool is the approved, admin-only settings update.
+    // Membership writes are confined to Better Auth D1.
     expect(names.filter((name) => /create|insert|update|delete|seed/.test(name))).toEqual([
       "update_company_settings",
     ]);
@@ -142,4 +143,13 @@ describe("current Worker surface", () => {
       ["answerBusinessQuestion", "compareDesigns", "describeSchema"].sort(),
     );
   });
+});
+
+it("limits new grants to the settings projection and four editable columns", () => {
+  const sql = read("0026_company_settings.sql").replace(/\s+/g, " ");
+  expect(sql.match(/GRANT .*?;/gi)).toEqual([
+    "GRANT SELECT (org_id, currency, timezone, fiscal_year_start, sales_threshold), UPDATE (currency, timezone, fiscal_year_start, sales_threshold) ON sales.company_settings TO mcp_connector;",
+  ]);
+  expect(sql).not.toMatch(/ALTER ROLE|OWNER TO|BYPASSRLS|SECURITY DEFINER/i);
+  expect(sql).toContain("WITH CHECK (org_id = current_setting('app.tenant_id', true))");
 });

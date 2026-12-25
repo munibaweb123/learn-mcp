@@ -1,3 +1,4 @@
+import { CompanyFlow } from "./company-selection";
 import { env } from "cloudflare:workers";
 import { createMcpHandler } from "agents/mcp/server";
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider";
@@ -17,8 +18,10 @@ import {
   type McpFetchHandler,
   type ProtectMcp,
 } from "./mcp-auth";
+import { acceptInvitation, invitationDetails, invitationId, issueInvitation, matchesRemoval, proveMailbox } from "./invitations";
 import { createSalesStore } from "./sales-store";
 import { createServer } from "./server";
+import { createCompanySettingsStore } from "./company-settings-store";
 import { createSettingsCache } from "./settings-cache";
 import { readTenantContext } from "./tenant";
 import { getTenantRecord } from "./tenant-registry";
@@ -56,11 +59,24 @@ const handler = createMcpHandler(
     // Registry first, then routing. Both fail closed: no other organization,
     // tier or binding is ever chosen.
     const record = await getTenantRecord(env.AUTH_DB, context.orgId);
+    if (!record) throw new TenantRoutingError();
     const { connectionString } = selectTenantConnection({ context, record, env });
 
+    const tenants = createTenantStore(env.AUTH_DB);
     return createServer({
       auth: ctx.authInfo,
-      tenants: createTenantStore(env.AUTH_DB),
+      tenants: {
+        ...tenants,
+        async removeMember(input) {
+          return await matchesRemoval(createAuth(env), input) && tenants.removeMember(input);
+        },
+      },
+      async invite(email) {
+        const { id, expiresAt } = await issueInvitation(createAuth(env), context, email);
+        return { url: new URL("/invitations/accept?id=" + id, env.BETTER_AUTH_URL).href, expiresAt };
+      },
+      settings: createCompanySettingsStore(env.AUTH_DB, record, (work, readOnly) =>
+        forTenant(connectionString, context, work, { readOnly })),
       cache: createSettingsCache(env.TENANT_CACHE),
       sales: {
         // Tenant tools run in one transaction with the company from verified
@@ -83,7 +99,7 @@ const handler = createMcpHandler(
 );
 
 type Auth = ReturnType<typeof createAuth>;
-type AuthFactory = (env: Env) => Auth;
+type AuthFactory = (env: Env, flow?: CompanyFlow) => Auth;
 
 /** The default gate: a verified token plus a current D1 membership. */
 const defaultProtectMcp: ProtectMcp = ({ auth, db, hyperdrive, handler, resource, tenants }) =>
@@ -220,9 +236,9 @@ function readCookie(request: Request, name: string): string | undefined {
   return undefined;
 }
 
-function csrfCookie(request: Request, nonce: string, maxAgeSeconds: number): string {
+function csrfCookie(request: Request, nonce: string, maxAgeSeconds: number, hash: string): string {
   const secure = new URL(request.url).protocol === "https:" ? "; Secure" : "";
-  return `${CSRF_COOKIE}=${nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
+  return `${CSRF_COOKIE}_${hash}=${nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${secure}`;
 }
 
 async function issueCsrf(
@@ -242,7 +258,7 @@ async function issueCsrf(
 
   return {
     fields: { nonce, exp, sig: toBase64Url(new Uint8Array(signature)) },
-    cookie: csrfCookie(request, nonce, CSRF_TTL_SECONDS),
+    cookie: csrfCookie(request, nonce, CSRF_TTL_SECONDS, queryHash),
   };
 }
 
@@ -266,7 +282,8 @@ async function verifyCsrf(
   }
   if (nonce.length === 0 || nonce.length > 128) return false;
 
-  const cookieNonce = readCookie(request, CSRF_COOKIE);
+  const queryHash = await sha256Hex(oauthQuery);
+  const cookieNonce = readCookie(request, `${CSRF_COOKIE}_${queryHash}`);
   if (!cookieNonce || cookieNonce !== nonce) return false;
 
   const exp = Number(expValue);
@@ -276,7 +293,6 @@ async function verifyCsrf(
   const signature = fromBase64Url(sig);
   if (!signature) return false;
 
-  const queryHash = await sha256Hex(oauthQuery);
   return crypto.subtle.verify(
     "HMAC",
     await hmacKey(secret),
@@ -302,7 +318,7 @@ function forwardedCookie(request: Request): string | undefined {
   const kept = cookie
     .split(";")
     .map((part) => part.trim())
-    .filter((part) => part.length > 0 && !part.startsWith(`${CSRF_COOKIE}=`));
+    .filter((part) => part.length > 0 && !part.startsWith(`${CSRF_COOKIE}_`));
 
   return kept.length > 0 ? kept.join("; ") : undefined;
 }
@@ -347,13 +363,39 @@ function safeRedirectUrl(value: string): string | undefined {
   }
 }
 
-function redirectOrigin(redirectUri: string | null): string | undefined {
-  if (!redirectUri) return undefined;
-  try {
-    return new URL(redirectUri).origin;
-  } catch {
-    return undefined;
-  }
+// Both callers have authenticated the session and verified the provider-signed
+// query. Chromium applies form-action to the final redirect of a native POST.
+async function oauthFormPolicy(auth: Auth, request: Request, params: URLSearchParams) {
+  const clientId = params.get("client_id");
+  const requested = params.get("redirect_uri");
+  if (!clientId || !requested || params.getAll("client_id").length !== 1 ||
+      params.getAll("redirect_uri").length !== 1) return;
+
+  // The public client metadata used for display omits registered callbacks.
+  const { adapter } = await auth.$context;
+  const client = await adapter.findOne<{ redirectUris: string[]; disabled?: boolean }>({
+    model: "oauthClient",
+    where: [{ field: "clientId", value: clientId }],
+    select: ["redirectUris", "disabled"],
+  });
+  if (!client || client.disabled || !Array.isArray(client.redirectUris)) return;
+  const registered = client.redirectUris.find(uri => uri === requested);
+  if (!registered || !URL.canParse(registered)) return;
+  const callback = new URL(registered);
+  const self = new URL(request.url);
+  const loopback = (url: URL) => url.protocol === "http:" && ["127.0.0.1", "localhost"].includes(url.hostname);
+  const local = loopback(self) && loopback(callback);
+  // Use only canonical, single-source CSP syntax. Never copy a query, userinfo,
+  // fragment, wildcard, encoded path separator or policy delimiter into CSP.
+  if ((!local && callback.protocol !== "https:") || callback.username || callback.password ||
+      registered.includes("#") || callback.href !== registered ||
+      !/^[a-z0-9.-]+$/.test(callback.hostname) ||
+      !/^\/[a-zA-Z0-9._~/-]*$/.test(callback.pathname)) return;
+  const target = callback.origin === self.origin ? "" : " " + callback.origin + callback.pathname;
+  return {
+    origin: callback.origin,
+    csp: `default-src 'none'; frame-ancestors 'none'; form-action 'self'${target}; base-uri 'none'`,
+  };
 }
 
 type PublicClient = { name: string; uri?: string };
@@ -535,18 +577,19 @@ async function handleLoginPost(
 
   const headers = new Headers({ location: authorizeUrl(betterAuthUrl, oauthQuery) });
   for (const cookie of sessionHeaders.getSetCookie()) headers.append("set-cookie", cookie);
-  headers.append("set-cookie", csrfCookie(request, "", 0));
+  headers.append("set-cookie", csrfCookie(request, "", 0, await sha256Hex(oauthQuery)));
   return new Response(null, { status: 302, headers });
 }
 
 function consentPage(
   oauthQuery: string,
   csrf: CsrfFields,
+  policy: { origin: string; csp: string },
   options: {
     error?: string;
+    company?: string;
     clientName?: string;
     clientUri?: string;
-    redirectOrigin?: string;
     cookie?: string;
   } = {},
 ): Response {
@@ -560,11 +603,12 @@ function consentPage(
       } is asking to act for you on this MCP server.</p>`
     : "<p>An application is asking to act for you on this MCP server.</p>";
 
-  const destination = options.redirectOrigin
-    ? `<p>If you allow it, you will be sent to <strong>${escapeHtml(options.redirectOrigin)}</strong>.</p>`
-    : "";
+  const destination = `<p>If you allow it, you will be sent to <strong>${escapeHtml(policy.origin)}</strong>.</p>`;
 
-  const headers: Record<string, string> = { ...HTML_HEADERS };
+  const headers: Record<string, string> = {
+    ...HTML_HEADERS, "cache-control": "no-store", "referrer-policy": "strict-origin",
+    "content-security-policy": policy.csp,
+  };
   if (options.cookie) headers["set-cookie"] = options.cookie;
 
   return new Response(
@@ -572,6 +616,7 @@ function consentPage(
       "Allow this app?",
       `${error}
 ${client}
+${options.company ? `<p>Company <strong>${escapeHtml(options.company)}</strong></p>` : ""}
 ${destination}
 <form method="post" action="/consent">
   <input type="hidden" name="oauth_query" value="${escapeHtml(oauthQuery)}">
@@ -584,7 +629,106 @@ ${destination}
   );
 }
 
+// Only local provider prompt redirects can create browser selection state.
+async function authorize(request: Request, auth: Auth, flow: CompanyFlow, secret: string) {
+  const response = await auth.handler(request);
+  // Better Auth returns a JSON redirect instead of Location for browser fetch.
+  let location = response.headers.get("location") ?? "";
+  const json = response.ok && response.headers.get("content-type")?.includes("application/json");
+  if (json) {
+    const body = await response.clone().json() as { redirect?: boolean; url?: string };
+    if (body.redirect === true && typeof body.url === "string") location = body.url;
+  }
+  if (location.startsWith("/consent?")) {
+    await flow.save(location.slice("/consent?".length), secret);
+  } else if (location.startsWith("/choose-company?")) {
+    const query = location.slice("/choose-company?".length);
+    await flow.key(query, secret, false);
+    const binding = toBase64Url(new Uint8Array(await crypto.subtle.sign(
+      "HMAC", await hmacKey(secret), flow.pickerMessage(query))));
+    const headers = new Headers(response.headers);
+    const target = "/choose-company?" + new URLSearchParams({ query, binding });
+    headers.set("cache-control", "no-store");
+    if (json) {
+      headers.delete("content-length");
+      return Response.json({ redirect: true, url: target }, { headers });
+    }
+    headers.set("location", target);
+    return new Response(null, { status: 302, headers });
+  }
+  return response;
+}
+
+async function handlePicker(request: Request, auth: Auth, flow: CompanyFlow, secret: string) {
+  const refused = () => failurePage(403, "Selection refused", "Reconnect to start a new authorization.");
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return failurePage(401, "Session expired", SESSION_EXPIRED_MESSAGE);
+  flow.bind(session);
+  const post = request.method === "POST";
+  if (!post && request.method !== "GET") return new Response(null, { status: 405 });
+  if (post && request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded") {
+    return refused();
+  }
+  const fields = post ? await request.formData() : new URL(request.url).searchParams;
+  const query = fields.get("query");
+  const binding = fields.get("binding");
+  if (typeof query !== "string" || query.length > MAX_OAUTH_QUERY_LENGTH ||
+      typeof binding !== "string" || fields.getAll("query").length !== 1 ||
+      fields.getAll("binding").length !== 1) return refused();
+  const signature = fromBase64Url(binding);
+  if (!signature || !await crypto.subtle.verify("HMAC", await hmacKey(secret),
+      signature, flow.pickerMessage(query))) return refused();
+  await flow.key(query, secret, false);
+  const companies = await flow.choices();
+  if (!companies.length) return refused();
+  const csrfKey = "picker:" + query;
+  if (!post) {
+    const params = new URLSearchParams(query);
+    const policy = await oauthFormPolicy(auth, request, params);
+    if (!policy) return refused();
+    const csrf = await issueCsrf(request, secret, csrfKey, session.session.id);
+    const options = companies.map(company =>
+      `<button type="submit" name="company" value="${escapeHtml(company.orgId)}">${escapeHtml(company.name)} (${escapeHtml(company.role)})</button>`
+    ).join("\n");
+    const clientId = params.get("client_id")!;
+    const client = await getPublicClient(auth, request, clientId);
+    const page = html("Choose a company", `<p>Connect ${escapeHtml(client?.name ?? clientId)} to one company.</p><form method="post" action="/choose-company">
+      <input type="hidden" name="query" value="${escapeHtml(query)}">
+      <input type="hidden" name="binding" value="${escapeHtml(binding)}">
+      ${csrfInputs(csrf.fields)}${options}</form>`);
+    return new Response(page, { headers: {
+      ...HTML_HEADERS, "set-cookie": csrf.cookie, "cache-control": "no-store",
+      "referrer-policy": "strict-origin",
+      "content-security-policy": policy.csp,
+    } });
+  }
+  const org = fields.get("company");
+  if (!(fields instanceof FormData) || typeof org !== "string" || fields.getAll("company").length !== 1 ||
+      !companies.some(company => company.orgId === org) ||
+      !await verifyCsrf(request, secret, fields, csrfKey, session.session.id)) return refused();
+  await flow.save(query, secret, org);
+  const response = await auth.handler(authJsonRequest(request, "/oauth2/continue",
+    { postLogin: true, oauth_query: query }));
+  const body = await response.json() as { redirect?: boolean; url?: string };
+  if (!response.ok || body.redirect !== true || typeof body.url !== "string") return refused();
+  let location: string;
+  if (body.url.startsWith("/consent?")) {
+    // Fresh consent. Retain the exact selection until the consent decision.
+    await flow.resume(body.url.slice("/consent?".length), secret, true, false);
+    location = body.url;
+  } else {
+    // Cached consent. Only release the provider's code after one atomic consume.
+    const url = safeRedirectUrl(body.url);
+    if (!url || !new URL(url).searchParams.has("code")) return refused();
+    await flow.resume(query, secret, false, true);
+    location = url;
+  }
+  return new Response(null, { status: 302, headers: { location, "cache-control": "no-store",
+    "set-cookie": csrfCookie(request, "", 0, await sha256Hex(csrfKey)) } });
+}
+
 async function handleConsent(
+  flow: CompanyFlow,
   request: Request,
   auth: Auth,
   secret: string,
@@ -621,17 +765,23 @@ async function handleConsent(
     return failurePage(403, "Wrong session", SESSION_MISMATCH_MESSAGE);
   }
 
+  flow.bind(session);
   if (request.method === "GET") {
+    const orgId = await flow.resume(oauthQuery, secret, true, false);
+    const company = (await flow.choices()).find(entry => entry.orgId === orgId);
+    if (!company) return failurePage(403, "Company unavailable", "Reconnect to start again.");
+    const policy = await oauthFormPolicy(auth, request, params);
+    if (!policy) return failurePage(403, "Invalid redirect", INVALID_QUERY_MESSAGE);
     const clientId = params.get("client_id");
     if (!clientId) return failurePage(400, "Invalid request", INVALID_QUERY_MESSAGE);
 
     const client = await getPublicClient(auth, request, clientId);
     const csrf = await issueCsrf(request, secret, oauthQuery, session.session.id);
 
-    return consentPage(oauthQuery, csrf.fields, {
+    return consentPage(oauthQuery, csrf.fields, policy, {
+      company: company.name,
       clientName: client?.name ?? clientId,
       clientUri: client?.uri,
-      redirectOrigin: redirectOrigin(params.get("redirect_uri")),
       cookie: csrf.cookie,
     });
   }
@@ -641,6 +791,7 @@ async function handleConsent(
     return failurePage(403, "Form rejected", CSRF_FAILED_MESSAGE);
   }
 
+  await flow.resume(oauthQuery, secret, true, true);
   const accept = form.get("decision") === "allow";
   const consentResponse = await auth.handler(
     authJsonRequest(request, "/oauth2/consent", { accept, oauth_query: oauthQuery }),
@@ -659,23 +810,51 @@ async function handleConsent(
 
     const headers = new Headers({ location });
     // The token was single-use: the browser's copy is expired now.
-    headers.append("set-cookie", csrfCookie(request, "", 0));
+    headers.append("set-cookie", csrfCookie(request, "", 0, await sha256Hex(oauthQuery)));
     return new Response(null, { status: 302, headers });
   }
 
-  // Nothing was granted. Rotate the token before showing the form again.
-  const csrf = await issueCsrf(request, secret, oauthQuery, session.session.id);
-  const clientId = params.get("client_id");
-  const client = clientId ? await getPublicClient(auth, request, clientId) : undefined;
+  // A failed provider continuation cannot reuse a consumed decision.
+  return failurePage(403, "Consent failed", "Reconnect to start a new authorization.");
+}
 
-  return consentPage(oauthQuery, csrf.fields, {
-    error:
-      typeof body.message === "string" ? body.message : "The consent request was rejected.",
-    clientName: client?.name ?? clientId ?? undefined,
-    clientUri: client?.uri,
-    redirectOrigin: redirectOrigin(params.get("redirect_uri")),
-    cookie: csrf.cookie,
+async function handleInvitation(request: Request, env: Env, auth: Auth): Promise<Response> {
+  const headers = new Headers({
+    ...HTML_HEADERS, "cache-control": "no-store", "referrer-policy": "strict-origin",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   });
+  const page = (status: number, body: string) =>
+    new Response(html("Company invitation", body), { status, headers });
+  const denied = () => page(403, "Invitation unavailable or access refused.");
+  if (!["GET", "POST"].includes(request.method)) return page(405, "Method not allowed.");
+  const id = invitationId.safeParse(new URL(request.url).searchParams.get("id"));
+  if (!id.success) return denied();
+  const session = await auth.api.getSession({ headers: request.headers });
+  if (!session) return page(401, "Sign in through the connector in this browser, then reopen your invitation.");
+  const user = session.user.id;
+  const details = await invitationDetails(env.AUTH_DB, id.data, user);
+  if (!details) return denied();
+  const key = "invitation:" + id.data + (details.verified ? ":accept" : ":verify");
+  if (request.method === "POST") {
+    if (request.headers.get("origin") !== new URL(env.BETTER_AUTH_URL).origin ||
+        request.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded") return denied();
+    const form = await request.formData();
+    if (!await verifyCsrf(request, env.BETTER_AUTH_SECRET, form, key, session.session.id)) return denied();
+    if (form.get("action") === "verify" && !details.verified) {
+      if (!await proveMailbox(env.AUTH_DB, id.data, user, String(form.get("code") ?? ""))) return denied();
+      return page(200, '<a href="?id=' + id.data + '">Email verified. Review invitation</a>');
+    }
+    if (form.get("action") !== "accept" || !details.verified ||
+        !await acceptInvitation(env.AUTH_DB, id.data, user)) return denied();
+    return page(200, "Membership created. Your existing connector keeps its original company.");
+  }
+  const csrf = await issueCsrf(request, env.BETTER_AUTH_SECRET, key, session.session.id);
+  headers.set("set-cookie", csrf.cookie);
+  const controls = details.verified
+    ? '<button name="action" value="accept">Accept as member</button>'
+    : '<label>Enter the code delivered privately by the operator <input type="password" name="code" autocomplete="one-time-code" required maxlength="64"></label><button name="action" value="verify">Verify email</button>';
+  return page(200, `<p>Join ${escapeHtml(details.name)} as a member?</p>
+    <form method="post">${csrfInputs(csrf.fields)}${controls}</form>`);
 }
 
 /** Routes requests while keeping the auth and MCP handlers independently testable. */
@@ -697,8 +876,22 @@ export function createWorkerFetch(
       return authFactory(env).handler(request);
     }
 
+    const rejected = () => failurePage(403, "Company authorization refused", "Reconnect to start again.");
+    if (pathname === "/api/auth/oauth2/authorize") {
+      const flow = new CompanyFlow(env.AUTH_DB, "authorize");
+      return authorize(request, authFactory(env, flow), flow, env.BETTER_AUTH_SECRET).catch(rejected);
+    }
+    if (pathname === "/choose-company") {
+      const flow = new CompanyFlow(env.AUTH_DB, "picker");
+      return handlePicker(request, authFactory(env, flow), flow, env.BETTER_AUTH_SECRET).catch(rejected);
+    }
     if (pathname === "/api/auth" || pathname.startsWith("/api/auth/")) {
       return authFactory(env).handler(request);
+    }
+
+    if (pathname === "/invitations/accept") {
+      return handleInvitation(request, env, authFactory(env)).catch(() =>
+        new Response("Invitation unavailable.", { status: 403, headers: { "cache-control": "no-store" } }));
     }
 
     if (pathname === "/login") {
@@ -717,7 +910,8 @@ export function createWorkerFetch(
     }
 
     if (pathname === "/consent") {
-      return handleConsent(request, authFactory(env), env.BETTER_AUTH_SECRET);
+      const flow = new CompanyFlow(env.AUTH_DB, "consent");
+      return handleConsent(flow, request, authFactory(env, flow), env.BETTER_AUTH_SECRET).catch(rejected);
     }
 
     if (pathname === "/mcp") {

@@ -18,3 +18,7 @@ coverage/
 .env*
 !.env.example
 .cloudflare/
+
+# Local screenshot captures and sanitized working copies
+/Screenshot *.png
+/sanitized/

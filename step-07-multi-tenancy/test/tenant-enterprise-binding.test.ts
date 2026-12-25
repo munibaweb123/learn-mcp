@@ -9,6 +9,20 @@ import { env } from "cloudflare:workers";
 import { beforeEach, beforeAll, describe, expect, it } from "vitest";
 import { migrateDatabase } from "./helpers/auth-fixtures";
 
+it("keeps shared and configured enterprise Hyperdrive endpoints local and distinct", () => {
+  // Miniflare rewrites the loopback host and port to its per-binding proxy.
+  function checkProxy(connection: string | undefined, name: string) {
+    const url = new URL(connection ?? "");
+    expect(url.hostname.endsWith(".hyperdrive.local")).toBe(true);
+    expect(url.username).toBe("vitest");
+    expect(url.pathname).toBe("/" + name);
+  }
+  checkProxy(env.HYPERDRIVE.connectionString, "HYPERDRIVE");
+  if ((env as typeof env & { TEST_ENTERPRISE_SLOT_1: boolean }).TEST_ENTERPRISE_SLOT_1) {
+    checkProxy(env.HYPERDRIVE_ENT_1?.connectionString, "HYPERDRIVE_ENT_1");
+  }
+});
+
 const now = Math.floor(Date.now() / 1000);
 let suffix = "";
 

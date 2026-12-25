@@ -2,8 +2,7 @@ import { McpServer, type AuthInfo } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { safeDatabaseLogFields } from "./db/errors";
 import {
-  organizationCurrencySchema,
-  organizationTimezoneSchema,
+  companySettingsSchema, settingsPatch,
 } from "./organization-settings";
 import { SALES_QUESTIONS, salesQuestionTitle, type SalesStore } from "./sales-store";
 import type { SettingsCache } from "./settings-cache";
@@ -28,6 +27,7 @@ import type {
 
 /** Only public profile fields: no account, session or OAuth data. */
 const companyMemberSchema = z.object({
+  membershipRef: z.string(),
   userId: z.string(),
   name: z.string(),
   email: z.string(),
@@ -69,7 +69,7 @@ export function formatMemberListText(members: OrganizationMember[]): string {
     const role = formatMemberField(member.role, "unknown role");
     const joinedAt = formatMemberField(member.joinedAt, "(unknown date)");
 
-    return `- ${name} <${email}> (${role}), joined ${joinedAt}`;
+    return `- ${name} <${email}> (${role}), joined ${joinedAt}, reference ${formatMemberField(member.membershipRef, "(unavailable)")}`;
   });
 
   return `Found ${members.length} ${members.length === 1 ? "member" : "members"} in your company.\n${lines.join("\n")}`;
@@ -268,6 +268,7 @@ export type SalesRunner = {
  * What the server needs from the code that hosts it.
  */
 export type ServerDeps = {
+  invite?: (email: string) => Promise<{ url: string; expiresAt: string }>;
   /**
    * The verified caller for this request, from `protectMcpRequest`. Its
    * `extra` holds the user, company and role that were re-checked in D1.
@@ -277,6 +278,7 @@ export type ServerDeps = {
   tenants: TenantStore;
   /** Tenant-prefixed KV settings cache, supplied by the Worker entry point. */
   cache: SettingsCache;
+  settings: import("./company-settings-store").CompanySettingsStore;
   /** Tenant-scoped and catalog sales access, supplied by the Worker entry point. */
   sales: SalesRunner;
 };
@@ -504,12 +506,9 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: "Get company settings",
       description:
-        "Read the signed-in user's company display settings: currency and time zone. The company comes from the verified access token; this tool takes no company or user arguments and changes nothing.",
-      inputSchema: z.object({}),
-      outputSchema: z.object({
-        currency: z.string(),
-        timezone: z.string(),
-      }),
+        "Read the signed-in user's company settings including currency, time zone, fiscal year start and sales threshold. The company comes from the verified access token; this tool takes no company or user arguments and changes nothing.",
+      inputSchema: z.strictObject({}),
+      outputSchema: companySettingsSchema,
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -527,7 +526,14 @@ export function createServer(deps: ServerDeps): McpServer {
       }
 
       try {
-        const settings = await deps.tenants.getOrganizationSettings(scope.orgId);
+        let settings;
+        try { settings = await deps.cache.get(scope); } catch { /* KV unavailable */ }
+        if (!settings) {
+          settings = await deps.settings.get(scope.orgId);
+          if (settings) {
+            try { await deps.cache.set(scope, settings); } catch { /* still return Neon data */ }
+          }
+        }
 
         if (!settings) {
           return toolError(
@@ -539,13 +545,10 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [
             {
               type: "text",
-              text: `Company settings: currency ${settings.currency}, time zone ${settings.timezone}.`,
+              text: `Company settings: currency ${settings.currency}, time zone ${settings.timezone}, fiscal start ${settings.fiscalYearStart}, sales threshold ${settings.salesThreshold}.`,
             },
           ],
-          structuredContent: {
-            currency: settings.currency,
-            timezone: settings.timezone,
-          },
+          structuredContent: settings,
         };
       } catch (error) {
         console.error("[settings] get_company_settings failed:", safeDatabaseLogFields(error));
@@ -563,21 +566,9 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: "Update company settings",
       description:
-        "Owner or admin only. Change the signed-in user's company display settings: currency (ISO 4217) and/or time zone (IANA). Provide at least one field. The company comes from the verified access token; this tool takes no company or user arguments and updates only that company's record.",
-      inputSchema: z
-        .object({
-          currency: organizationCurrencySchema
-            .optional()
-            .describe("New three-letter ISO 4217 currency code, such as USD."),
-          timezone: organizationTimezoneSchema
-            .optional()
-            .describe("New IANA time zone, such as America/New_York."),
-        })
-        .strict(),
-      outputSchema: z.object({
-        currency: z.string(),
-        timezone: z.string(),
-      }),
+        "Owner or admin only. Change the signed-in user's company settings including ISO currency, IANA timezone, fiscalYearStart (MM-DD) and salesThreshold (decimal string). Provide at least one field. The company comes from the verified access token; this tool takes no company or user arguments and updates only that company's record.",
+      inputSchema: settingsPatch,
+      outputSchema: companySettingsSchema,
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -585,7 +576,7 @@ export function createServer(deps: ServerDeps): McpServer {
         openWorldHint: false,
       },
     },
-    async ({ currency, timezone }) => {
+    async (values) => {
       const caller = settingsWriteContext(deps.auth);
 
       if (!caller.ok && caller.reason === "missing-identity") {
@@ -609,37 +600,13 @@ export function createServer(deps: ServerDeps): McpServer {
         );
       }
 
-      // The input schema already checks types, but the handler never relies on
-      // a client-side or transport-side check for a write.
-      if (currency === undefined && timezone === undefined) {
-        return toolError(
-          "Provide at least one setting to change: currency, timezone, or both. Nothing was changed.",
-        );
+      if (!Object.values(values).some(v => v !== undefined)) {
+        return toolError("Provide at least one setting to change. Nothing was changed.");
       }
-      if (
-        currency !== undefined &&
-        !organizationCurrencySchema.safeParse(currency).success
-      ) {
-        return toolError(
-          "Invalid currency: use a three-letter ISO 4217 code such as USD. Nothing was changed.",
-        );
-      }
-      if (
-        timezone !== undefined &&
-        !organizationTimezoneSchema.safeParse(timezone).success
-      ) {
-        return toolError(
-          "Invalid time zone: use an IANA name such as Asia/Karachi. Nothing was changed.",
-        );
-      }
-
-      const values: { currency?: string; timezone?: string } = {};
-      if (currency !== undefined) values.currency = currency;
-      if (timezone !== undefined) values.timezone = timezone;
 
       let outcome: OrganizationSettingsWriteResult | undefined;
       try {
-        outcome = await deps.tenants.updateOrganizationSettings(
+        outcome = await deps.settings.update(
           caller.orgId,
           values,
           {
@@ -654,7 +621,7 @@ export function createServer(deps: ServerDeps): McpServer {
           safeDatabaseLogFields(error),
         );
         return toolError(
-          "Could not update company settings because the server is temporarily unavailable. Nothing was changed. Try again in a moment.",
+          "Could not update company settings or confirm the commit. Check the saved values before retrying.",
         );
       }
 
@@ -680,7 +647,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
       const saved = outcome.settings;
 
-      const savedText = `currency ${saved.currency}, time zone ${saved.timezone}`;
+      const savedText = `currency ${saved.currency}, time zone ${saved.timezone}, fiscal start ${saved.fiscalYearStart}, sales threshold ${saved.salesThreshold}`;
 
       try {
         // Only this company's key: never a global key or another tenant's.
@@ -696,13 +663,10 @@ export function createServer(deps: ServerDeps): McpServer {
           content: [
             {
               type: "text",
-              text: `Saved company settings: ${savedText}. Warning: the cached copy could not be cleared, so it may stay stale until it expires (up to 5 minutes).`,
+              text: `Saved company settings: ${savedText}. Warning: the cached copy could not be cleared, so reads may be stale. Each cached copy has a five-minute TTL.`,
             },
           ],
-          structuredContent: {
-            currency: saved.currency,
-            timezone: saved.timezone,
-          },
+          structuredContent: saved,
         };
       }
 
@@ -713,10 +677,7 @@ export function createServer(deps: ServerDeps): McpServer {
             text: `Updated company settings: ${savedText}.`,
           },
         ],
-        structuredContent: {
-          currency: saved.currency,
-          timezone: saved.timezone,
-        },
+        structuredContent: saved,
       };
     },
   );
@@ -728,7 +689,7 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: "List company members",
       description:
-        "Admin-only. List the people in the signed-in user's company, with their name, email, role and join date. The company comes from the verified access token; this tool takes no company or user arguments and changes nothing.",
+        "Admin-only. List the people in the signed-in user's company, with their name, email, role, join date and membership reference. The company comes from the verified access token; this tool takes no company or user arguments and changes nothing.",
       inputSchema: z.object({}),
       outputSchema: z.object({ members: z.array(companyMemberSchema) }),
       annotations: {
@@ -842,8 +803,30 @@ export function createServer(deps: ServerDeps): McpServer {
     },
   );
 
+  server.registerTool("invite_member", {
+    title: "Invite a company member",
+    description: "Admin only. Create a member-only invitation for this company. Share the private link manually. It expires in 24 hours and requires a signed-in account with matching verified email.",
+    inputSchema: z.strictObject({ email: z.email().max(254) }),
+    outputSchema: z.object({ url: z.url(), expiresAt: z.iso.datetime() }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async ({ email }) => {
+    if (!settingsWriteContext(deps.auth).ok || !readMembershipSnapshot(deps.auth?.extra)) {
+      return toolError("Admin permission required (403).");
+    }
+    if (!deps.invite) return toolError("Invitation service unavailable.");
+    try {
+      const invitation = await deps.invite(email);
+      return {
+        content: [{ type: "text", text: `Share this link privately with the invitee. It expires at ${invitation.expiresAt}. ${invitation.url}` }],
+        structuredContent: invitation,
+      };
+    } catch {
+      return toolError("Invitation refused. Check admin access, company status, membership and pending invitations.");
+    }
+  });
+
   // Destructive write: the caller, company and fresh role come from the
-  // verified request context. The target user ID is the only argument, and it
+  // verified request context. The target membership reference is the only argument, and it
   // is looked up only inside that company. The store's one conditional DELETE
   // enforces the organization scope and the last-owner/last-admin rules.
   server.registerTool(
@@ -851,15 +834,15 @@ export function createServer(deps: ServerDeps): McpServer {
     {
       title: "Remove a company member",
       description:
-        "Owner or admin only. Remove one person from the signed-in user's company by their user ID (as shown by list_company_members). It refuses to remove yourself, an owner unless you are an owner, the last owner or the last admin. The company comes from the verified access token; this tool takes no company or actor arguments.",
+        "Owner or admin only. Remove one person from the signed-in user's company by their membership reference (as shown by list_company_members). It refuses to remove yourself, an owner unless you are an owner, the last owner or the last admin. The company comes from the verified access token; this tool takes no company or actor arguments.",
       inputSchema: z
         .object({
-          userId: z
+          membershipRef: z
             .string()
             .min(1)
             .max(128)
-            .regex(SAFE_IDENTITY_SEGMENT, "Use the member's user ID, as list_company_members shows it.")
-            .describe("The user ID of the member to remove from your company."),
+            .regex(/^[A-Za-z0-9._~-]+$/, "Use the member's reference, as list_company_members shows it.")
+            .describe("The membership reference of the member to remove from your company."),
         })
         .strict(),
       outputSchema: z.object({
@@ -876,7 +859,7 @@ export function createServer(deps: ServerDeps): McpServer {
         openWorldHint: false,
       },
     },
-    async ({ userId: targetUserId }) => {
+    async ({ membershipRef }) => {
       const caller = settingsWriteContext(deps.auth);
 
       if (!caller.ok && caller.reason === "missing-identity") {
@@ -901,7 +884,7 @@ export function createServer(deps: ServerDeps): McpServer {
         );
       }
 
-      if (targetUserId === caller.userId) {
+      if (membershipRef === snapshot.membershipId) {
         return toolError(
           "You cannot remove yourself with this tool. Ask another owner or admin of your company if you need to leave. Nothing was changed.",
         );
@@ -911,7 +894,7 @@ export function createServer(deps: ServerDeps): McpServer {
       try {
         // The company comes from the verified context, so the same user ID in
         // another company is never returned.
-        targets = await deps.tenants.findMemberRows(caller.orgId, targetUserId);
+        targets = await deps.tenants.findMemberRows(caller.orgId, membershipRef);
       } catch (error) {
         console.error("[members] remove_member lookup failed:", safeDatabaseLogFields(error));
         return toolError(
@@ -921,7 +904,7 @@ export function createServer(deps: ServerDeps): McpServer {
 
       if (targets.length === 0) {
         return toolError(
-          "No member with that user ID was found in your company. Nothing was changed.",
+          "No member with that reference was found in your company. Nothing was changed.",
         );
       }
 
@@ -932,8 +915,8 @@ export function createServer(deps: ServerDeps): McpServer {
       }
 
       const target = targets[0];
-      if (!target) {
-        return toolError("No member with that user ID was found in your company. Nothing was changed.");
+      if (!target || target.id !== membershipRef || target.userId === caller.userId) {
+        return toolError("No member with that reference was found in your company. Nothing was changed.");
       }
 
       const targetRoles = parseMembershipRoles(target.role);

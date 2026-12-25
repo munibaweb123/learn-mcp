@@ -403,7 +403,10 @@ describe("createCfD1Query", () => {
     }
   });
 
-  it("requires the exact approved AUTH_DB_ID and never echoes it", () => {
+  it("requires the exact approved AUTH_DB_ID and never echoes it", ({ onTestFinished }) => {
+    // Undefined uses the shell default. Exercise the missing-ID case even in a deployment shell.
+    vi.stubEnv("AUTH_DB_ID", undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     const wrong = "c5363e02-a0f0-4705-95c9-b3325cace783";
     for (const value of [
       undefined,

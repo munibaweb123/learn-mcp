@@ -5,6 +5,6 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     environment: "node",
-    include: ["test/migrations/**/*.test.ts", "test/scripts/**/*.test.ts"],
+    include: ["test/tenancy/postgres.integration.test.ts", "test/migrations/**/*.test.ts", "test/scripts/**/*.test.ts"],
   },
 });

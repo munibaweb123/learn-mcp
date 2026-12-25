@@ -134,12 +134,20 @@ describe("OAuth selection write helper exposure guard", () => {
   const HELPERS = [
     "createPendingOAuthOrgSelection",
     "consumePendingOAuthOrgSelection",
+    "findPendingOAuthOrgSelection",
   ];
 
-  it("is not imported, re-exported or named in application source", () => {
+  it("allows selection storage only inside the browser authorization module", () => {
+    const approved = read("src/company-selection.ts");
+    for (const helper of HELPERS) expect(approved).toContain(helper);
+    expect(approved).not.toMatch(/registerTool|export\s+\*|export\s*\{/);
     for (const file of allSrcFiles()) {
-      if (file.endsWith("oauth-org-selection-store.ts")) continue;
+      if (file === "oauth-org-selection-store.ts" || file === "company-selection.ts") continue;
       const source = read(path.join("src", file));
+      if (!["auth.ts", "auth-options.ts", "index.ts"].includes(file)) {
+        expect(source, file).not.toContain("company-selection");
+      }
+      expect(source, file).not.toContain("oauth_org_selection");
       for (const helper of HELPERS) {
         expect(source, `${file} exposes ${helper}`).not.toContain(helper);
       }
@@ -164,9 +172,9 @@ describe("OAuth selection write helper exposure guard", () => {
 });
 
 describe("settings cache setter exposure guard", () => {
-  it("is never invoked by application source", () => {
+  it("is only invoked by the settings reader", () => {
     for (const file of allSrcFiles()) {
-      if (file.endsWith("settings-cache.ts")) continue;
+      if (file === "server.ts" || file.endsWith("settings-cache.ts")) continue;
       const source = read(path.join("src", file));
       expect(
         source,
@@ -175,10 +183,13 @@ describe("settings cache setter exposure guard", () => {
     }
   });
 
-  it("keeps the Worker's cache use to invalidation", () => {
+  it("populates after a read and invalidates after a committed update", () => {
     const server = read("src/server.ts");
     expect(server).toContain("deps.cache.invalidate(");
-    expect(server).not.toContain("deps.cache.set(");
+    expect(server.match(/\b(?:deps\.cache|settingsCache|cache)\.set\s*\(/g)).toHaveLength(1);
+    expect(server.match(/deps\.cache\.set\(/g)).toHaveLength(1);
+    expect(server).toMatch(/await deps\.settings\.get\(scope\.orgId\)[\s\S]*await deps\.cache\.set\(scope, settings\)/);
+    expect(server).toMatch(/await deps\.settings\.update\([\s\S]*const saved = outcome.settings[\s\S]*await deps\.cache\.invalidate/);
   });
 
   it("constructs the cache only in the Worker entry point", () => {

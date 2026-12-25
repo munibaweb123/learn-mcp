@@ -31,6 +31,137 @@ function isMigrationTarget(value: unknown): value is MigrationTarget {
   return typeof value === "string" && Object.hasOwn(TARGET_ENVIRONMENT, value);
 }
 
+/** Environments that may have dedicated enterprise databases. */
+export const ALL_TENANT_ENVIRONMENTS = ["development", "production"] as const;
+export type AllTenantEnvironment = (typeof ALL_TENANT_ENVIRONMENTS)[number];
+
+export function isAllTenantEnvironment(value: unknown): value is AllTenantEnvironment {
+  return (
+    typeof value === "string" &&
+    (ALL_TENANT_ENVIRONMENTS as readonly string[]).includes(value)
+  );
+}
+
+/** The only allowlisted enterprise database bindings. */
+export const ENTERPRISE_DATABASE_BINDINGS = [
+  "HYPERDRIVE_ENT_1",
+  "HYPERDRIVE_ENT_2",
+  "HYPERDRIVE_ENT_3",
+] as const;
+export type EnterpriseDatabaseBinding =
+  (typeof ENTERPRISE_DATABASE_BINDINGS)[number];
+
+export function isEnterpriseDatabaseBinding(
+  value: unknown,
+): value is EnterpriseDatabaseBinding {
+  return (
+    typeof value === "string" &&
+    (ENTERPRISE_DATABASE_BINDINGS as readonly string[]).includes(value)
+  );
+}
+
+export type DatabaseMigrationTarget = MigrationTarget | EnterpriseDatabaseBinding;
+
+function isDatabaseMigrationTarget(value: unknown): value is DatabaseMigrationTarget {
+  return isMigrationTarget(value) || isEnterpriseDatabaseBinding(value);
+}
+
+export type ExpectedDatabaseIdentity = {
+  database: string;
+  branch: string;
+};
+
+type EnterpriseEnvironmentVariables = {
+  connection: string;
+  expectedDatabase: string;
+  expectedBranch: string;
+};
+
+/**
+ * Explicit allowlist from each enterprise binding and environment to the
+ * operator-supplied environment variables. No variable name is derived from
+ * untrusted input, and no connection string or expected identity is shared
+ * across slots.
+ */
+const ENTERPRISE_TARGET_ENVIRONMENT_VARIABLES: Record<
+  AllTenantEnvironment,
+  Record<EnterpriseDatabaseBinding, EnterpriseEnvironmentVariables>
+> = {
+  development: {
+    HYPERDRIVE_ENT_1: {
+      connection: "DATABASE_URL_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_1",
+      expectedDatabase: "EXPECTED_DATABASE_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_1",
+      expectedBranch: "EXPECTED_BRANCH_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_1",
+    },
+    HYPERDRIVE_ENT_2: {
+      connection: "DATABASE_URL_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_2",
+      expectedDatabase: "EXPECTED_DATABASE_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_2",
+      expectedBranch: "EXPECTED_BRANCH_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_2",
+    },
+    HYPERDRIVE_ENT_3: {
+      connection: "DATABASE_URL_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_3",
+      expectedDatabase: "EXPECTED_DATABASE_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_3",
+      expectedBranch: "EXPECTED_BRANCH_STEP07_DEVELOPMENT_HYPERDRIVE_ENT_3",
+    },
+  },
+  production: {
+    HYPERDRIVE_ENT_1: {
+      connection: "DATABASE_URL_STEP07_PRODUCTION_HYPERDRIVE_ENT_1",
+      expectedDatabase: "EXPECTED_DATABASE_STEP07_PRODUCTION_HYPERDRIVE_ENT_1",
+      expectedBranch: "EXPECTED_BRANCH_STEP07_PRODUCTION_HYPERDRIVE_ENT_1",
+    },
+    HYPERDRIVE_ENT_2: {
+      connection: "DATABASE_URL_STEP07_PRODUCTION_HYPERDRIVE_ENT_2",
+      expectedDatabase: "EXPECTED_DATABASE_STEP07_PRODUCTION_HYPERDRIVE_ENT_2",
+      expectedBranch: "EXPECTED_BRANCH_STEP07_PRODUCTION_HYPERDRIVE_ENT_2",
+    },
+    HYPERDRIVE_ENT_3: {
+      connection: "DATABASE_URL_STEP07_PRODUCTION_HYPERDRIVE_ENT_3",
+      expectedDatabase: "EXPECTED_DATABASE_STEP07_PRODUCTION_HYPERDRIVE_ENT_3",
+      expectedBranch: "EXPECTED_BRANCH_STEP07_PRODUCTION_HYPERDRIVE_ENT_3",
+    },
+  },
+};
+
+export function resolveEnterpriseTargetConfiguration(
+  binding: EnterpriseDatabaseBinding,
+  environment: AllTenantEnvironment,
+  environmentValues: Record<string, string | undefined> = process.env,
+): { connectionString: string; expectedIdentity: ExpectedDatabaseIdentity } {
+  if (!isEnterpriseDatabaseBinding(binding) || !isAllTenantEnvironment(environment)) {
+    throw new MigrationError("Unknown enterprise database target configuration.");
+  }
+
+  const variables = ENTERPRISE_TARGET_ENVIRONMENT_VARIABLES[environment][binding];
+  const connection = environmentValues[variables.connection];
+  if (typeof connection !== "string" || connection.trim().length === 0) {
+    throw new MigrationError(
+      `No connection string is configured for enterprise target "${binding}" in ${environment}.`,
+    );
+  }
+
+  const expectedDatabase = environmentValues[variables.expectedDatabase];
+  const expectedBranch = environmentValues[variables.expectedBranch];
+  if (
+    typeof expectedDatabase !== "string" ||
+    expectedDatabase.trim().length === 0 ||
+    typeof expectedBranch !== "string" ||
+    expectedBranch.trim().length === 0
+  ) {
+    throw new MigrationError(
+      `No expected database identity is configured for enterprise target "${binding}" in ${environment}.`,
+    );
+  }
+
+  return {
+    connectionString: connection,
+    expectedIdentity: {
+      database: expectedDatabase.trim(),
+      branch: expectedBranch.trim(),
+    },
+  };
+}
+
 type StepTarget = Exclude<MigrationTarget, "test" | "local-test">;
 
 /**
@@ -42,6 +173,12 @@ const TARGET_IDENTITY: Record<StepTarget, { database: string; branch: string }> 
   development: { database: "neondb", branch: "br-jolly-flower-biofip99" },
   production: { database: "neondb", branch: "br-soft-dew-bik6lqbt" },
 };
+
+export function expectedSharedIdentity(
+  environment: AllTenantEnvironment,
+): ExpectedDatabaseIdentity {
+  return { ...TARGET_IDENTITY[environment] };
+}
 
 /** Read-only identity probe: no transaction, no lock and no write. */
 const IDENTITY_SQL =
@@ -294,13 +431,25 @@ export async function verifyTargetIdentity(
   }
 
   const expected = TARGET_IDENTITY[target];
+  await verifyExpectedDatabaseIdentity(client, target, expected);
+}
 
+/**
+ * Read-only identity probe shared by shared and dedicated targets. It compares
+ * current_database() and neon.branch_id with an independently configured
+ * expectation and never repeats either value in an error.
+ */
+export async function verifyExpectedDatabaseIdentity(
+  client: MigrationClient,
+  label: string,
+  expected: ExpectedDatabaseIdentity,
+): Promise<ExpectedDatabaseIdentity> {
   let result: MigrationQueryResult;
   try {
     result = await client.query(IDENTITY_SQL);
   } catch {
     throw new MigrationError(
-      `Could not verify the database identity for target "${target}". No migration was run.`,
+      `Could not verify the database identity for target "${label}". No migration was run.`,
     );
   }
 
@@ -310,15 +459,51 @@ export async function verifyTargetIdentity(
 
   if (database !== expected.database) {
     throw new MigrationError(
-      `Refusing to run migrations for target "${target}": the connected database did not match the expected Step 07 database. No migration was run.`,
+      `Refusing to run migrations for target "${label}": the connected database did not match the expected Step 07 database. No migration was run.`,
     );
   }
 
   if (branch !== expected.branch) {
     throw new MigrationError(
-      `Refusing to run migrations for target "${target}": the connected branch did not match the expected Step 07 branch. No migration was run.`,
+      `Refusing to run migrations for target "${label}": the connected branch did not match the expected Step 07 branch. No migration was run.`,
     );
   }
+
+  return { database, branch };
+}
+
+/**
+ * Read-only ledger inspection for preflighting a target before any writes.
+ * It never creates schema_migrations: an absent table means no applied rows.
+ */
+export async function preflightMigrations(
+  client: MigrationClient,
+  migrations: MigrationFile[],
+): Promise<MigrationPlan> {
+  let tableCheck: MigrationQueryResult;
+  try {
+    tableCheck = await client.query(
+      "SELECT to_regclass('schema_migrations') AS table_name",
+    );
+  } catch {
+    throw new MigrationError(
+      "Could not inspect the migration ledger. No migration was run.",
+    );
+  }
+
+  const tableName = tableCheck.rows[0]?.table_name;
+  let applied: AppliedMigration[] = [];
+  if (typeof tableName === "string" && tableName.length > 0) {
+    try {
+      applied = await readAppliedMigrations(client);
+    } catch {
+      throw new MigrationError(
+        "Could not read the migration ledger. No migration was run.",
+      );
+    }
+  }
+
+  return planMigrations(migrations, applied);
 }
 
 /** Validate names, ignore non-SQL files, and sort migrations bytewise. */
@@ -501,14 +686,15 @@ export function planMigrationsThrough(
 export function printDryRun(
   migrations: MigrationFile[],
   cutoff: string | null,
+  log: (line: string) => void = console.log,
 ): void {
   if (cutoff !== null) {
-    console.log(`Through: ${cutoff} (inclusive)`);
+    log(`Through: ${cutoff} (inclusive)`);
   }
   const selected =
     cutoff === null ? migrations : selectMigrationsThrough(migrations, cutoff);
   for (const migration of selected) {
-    console.log(`DRY RUN ${migration.filename}`);
+    log(`DRY RUN ${migration.filename}`);
   }
 }
 
@@ -538,6 +724,7 @@ async function readAppliedMigrations(
 async function applyPendingMigrations(
   client: MigrationClient,
   pending: MigrationFile[],
+  log: (line: string) => void = console.log,
 ): Promise<void> {
   for (const migration of pending) {
     await client.query("BEGIN");
@@ -561,7 +748,7 @@ async function applyPendingMigrations(
         }
 
         await client.query("ROLLBACK");
-        console.log(`SKIP ${migration.filename}`);
+        log(`SKIP ${migration.filename}`);
         continue;
       }
 
@@ -571,7 +758,7 @@ async function applyPendingMigrations(
         [migration.filename, migration.checksum],
       );
       await client.query("COMMIT");
-      console.log(`APPLIED ${migration.filename}`);
+      log(`APPLIED ${migration.filename}`);
     } catch (error) {
       try {
         await client.query("ROLLBACK");
@@ -593,11 +780,20 @@ async function applyPendingMigrations(
 }
 
 export type MigrationRunOptions = {
-  target: MigrationTarget;
+  target: DatabaseMigrationTarget;
+  /**
+   * Required for a dedicated enterprise target: distinguishes development
+   * and production confirmation requirements.
+   */
+  environment?: AllTenantEnvironment;
+  /** Required for a dedicated enterprise target; never derived from its URL. */
+  expectedIdentity?: ExpectedDatabaseIdentity;
   /** Required for a production write; parseMigrationArgs also enforces it. */
   confirmProduction?: boolean;
   dryRun?: boolean;
   through?: string;
+  /** Optional line sink for caller-scoped output; defaults to console.log. */
+  log?: (line: string) => void;
 };
 
 export async function runMigrations(
@@ -607,7 +803,7 @@ export async function runMigrations(
 ): Promise<void> {
   // Validate at runtime too: a JavaScript caller can pass any string and the
   // type system is gone. This runs before any client query or write.
-  if (!isMigrationTarget(options.target)) {
+  if (!isDatabaseMigrationTarget(options.target)) {
     throw new MigrationError(
       "Unknown migration target. Use test, local-test, development or production.",
     );
@@ -615,21 +811,55 @@ export async function runMigrations(
 
   // Resolve before touching the database so an invalid cutoff cannot write.
   const cutoff = resolveThroughFilename(options.through, migrations);
+  const log = options.log ?? console.log;
 
   if (options.dryRun) {
-    printDryRun(migrations, cutoff);
+    printDryRun(migrations, cutoff, log);
     return;
   }
 
-  if (options.target === "production" && !options.confirmProduction) {
+  const enterpriseTarget = isEnterpriseDatabaseBinding(options.target);
+  if (enterpriseTarget) {
+    if (!isAllTenantEnvironment(options.environment)) {
+      throw new MigrationError(
+        "An enterprise migration target requires a development or production environment.",
+      );
+    }
+    const expected = options.expectedIdentity;
+    if (
+      !expected ||
+      typeof expected.database !== "string" ||
+      expected.database.trim().length === 0 ||
+      typeof expected.branch !== "string" ||
+      expected.branch.trim().length === 0
+    ) {
+      throw new MigrationError(
+        "An enterprise migration target requires an expected database identity.",
+      );
+    }
+  }
+
+  const requiresProductionConfirmation =
+    options.target === "production" ||
+    (enterpriseTarget && options.environment === "production");
+  if (requiresProductionConfirmation && !options.confirmProduction) {
+    const label = options.target === "production" ? "production" : options.target;
     throw new MigrationError(
-      'Target "production" requires --confirm-production as well as --yes.',
+      `Target "${label}" requires --confirm-production as well as --yes.`,
     );
   }
 
   // Identity comes first: before the planning lock, the ledger or any
   // transaction, so a wrong branch can never reach a write.
-  await verifyTargetIdentity(client, options.target);
+  if (enterpriseTarget) {
+    await verifyExpectedDatabaseIdentity(
+      client,
+      options.target,
+      options.expectedIdentity as ExpectedDatabaseIdentity,
+    );
+  } else {
+    await verifyTargetIdentity(client, options.target as MigrationTarget);
+  }
 
   // The per-migration locks protect one migration at a time. They do not stop
   // another runner from applying a migration beyond this run's cutoff between
@@ -646,15 +876,15 @@ export async function runMigrations(
         : planMigrationsThrough(migrations, applied, cutoff);
 
     for (const migration of plan.skipped) {
-      console.log(`SKIP ${migration.filename}`);
+      log(`SKIP ${migration.filename}`);
     }
 
     if (plan.pending.length === 0) {
-      console.log("No pending migrations.");
+      log("No pending migrations.");
       return;
     }
 
-    await applyPendingMigrations(client, plan.pending);
+    await applyPendingMigrations(client, plan.pending, log);
   } finally {
     try {
       await client.query("SELECT pg_advisory_unlock($1)", [MIGRATION_PLAN_LOCK_KEY]);
@@ -678,7 +908,7 @@ export type MigrationMainDependencies = {
   loadMigrations?: () => Promise<MigrationFile[]>;
 };
 
-async function connectMigrationClient(
+export async function connectMigrationClient(
   connectionString: string,
 ): Promise<MigrationClientHandle> {
   const client = new Client({

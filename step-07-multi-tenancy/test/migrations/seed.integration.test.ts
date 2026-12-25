@@ -1,6 +1,6 @@
 import { Client } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { localTestConnectionString } from "../helpers/local-test-database";
+import { LOCAL_TEST_DATABASE, localTestConnectionString } from "../helpers/local-test-database";
 import {
   runSeedDemoSales,
   SeedConflictError,
@@ -66,11 +66,8 @@ describeDatabase("isolated demo-sales seed", () => {
   });
 
   afterAll(async () => {
-    try {
-      await cleanup();
-    } finally {
-      await client?.end().catch(() => {});
-    }
+    // Cleanup belongs only to the test that proved the target was empty.
+    await client?.end().catch(() => {});
   });
 
   async function countsFor(orgId: string): Promise<Record<string, number>> {
@@ -98,8 +95,20 @@ describeDatabase("isolated demo-sales seed", () => {
     return hashes;
   }
 
+  // The legacy owner-only copy predates migration 0021. Exercise it with
+  // the target context required by deferred validators, local to each write.
+  const seedClient: SeedQueryClient = {
+    async query(text, values) {
+      const result = await client.query(text, values);
+      if (text === "BEGIN") {
+        await client.query("SELECT set_config('app.tenant_id', $1, true)", [TARGET_ORG]);
+      }
+      return result;
+    },
+  };
+
   async function cleanup(): Promise<void> {
-    await client.query("BEGIN");
+    await seedClient.query("BEGIN");
     try {
       for (const table of CLEANUP_ORDER) {
         await client.query(`DELETE FROM ${table} WHERE org_id = $1`, [TARGET_ORG]);
@@ -113,14 +122,14 @@ describeDatabase("isolated demo-sales seed", () => {
 
   it("previews, seeds, repeats, detects a conflict and cleans up", async () => {
     const identity = await client.query("SELECT current_database() AS db");
-    expect(identity.rows[0].db).toBe("review_0013_validation");
+    expect(identity.rows[0].db).toBe(LOCAL_TEST_DATABASE);
 
     expect(Object.values(await countsFor(TARGET_ORG))).toEqual(new Array(COPIED_TABLES.length).fill(0));
 
     try {
       // A. Preview
       const preview = await runSeedDemoSales(
-        client as unknown as SeedQueryClient,
+        seedClient,
         TARGET_ORG,
         { confirm: false },
       );
@@ -131,7 +140,7 @@ describeDatabase("isolated demo-sales seed", () => {
 
       // B. Confirmed seed
       const seeded = await runSeedDemoSales(
-        client as unknown as SeedQueryClient,
+        seedClient,
         TARGET_ORG,
         { confirm: true },
       );
@@ -238,7 +247,7 @@ describeDatabase("isolated demo-sales seed", () => {
       const countsBeforeRepeat = await countsFor(TARGET_ORG);
       const hashesBeforeRepeat = await hashesFor(TARGET_ORG);
       const repeated = await runSeedDemoSales(
-        client as unknown as SeedQueryClient,
+        seedClient,
         TARGET_ORG,
         { confirm: true },
       );
@@ -254,7 +263,7 @@ describeDatabase("isolated demo-sales seed", () => {
       );
 
       await expect(
-        runSeedDemoSales(client as unknown as SeedQueryClient, TARGET_ORG, {
+        runSeedDemoSales(seedClient, TARGET_ORG, {
           confirm: true,
         }),
       ).rejects.toBeInstanceOf(SeedConflictError);

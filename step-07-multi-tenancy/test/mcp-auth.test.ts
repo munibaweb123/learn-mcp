@@ -24,6 +24,14 @@ beforeAll(async () => {
   fixture = await createAuthFixture();
 });
 
+// Reproduce pre-0008 corruption only inside these isolated local D1 tests.
+async function legacyDuplicates() {
+  await env.AUTH_DB.prepare("DROP INDEX member_company_user").run();
+  return async () => {
+    await env.AUTH_DB.prepare("CREATE UNIQUE INDEX member_company_user ON member(organizationId,userId)").run();
+  };
+}
+
 function meta() {
   return {
     "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -184,7 +192,8 @@ describe("task 5: MCP bearer authentication", () => {
     expect(body.error?.message).toContain("not a member");
   });
 
-  it("fails closed when the same user has two memberships in one company", async () => {
+  it("fails closed when the same user has two memberships in one company", async ({ onTestFinished }) => {
+    onTestFinished(await legacyDuplicates());
     const duplicateId = crypto.randomUUID();
     await env.AUTH_DB.prepare(
       'INSERT INTO "member" ("id", "organizationId", "userId", "role", "createdAt") VALUES (?, ?, ?, ?, ?)',
@@ -204,6 +213,19 @@ describe("task 5: MCP bearer authentication", () => {
       await env.AUTH_DB.prepare('DELETE FROM "member" WHERE "id" = ?')
         .bind(duplicateId)
         .run();
+    }
+  });
+
+  it("invites only members from the admin's verified company", async () => {
+    const token = await mintAccessToken(fixture);
+    const invite = (args: object) => post(token, "tools/call", { name: "invite_member", arguments: args });
+    const email = "guest-" + crypto.randomUUID() + "@example.test";
+    const result = await readJson(await invite({ email }));
+    expect(result.result?.structuredContent?.url).toContain("/invitations/accept?id=");
+    expect((await readJson(await invite({ email }))).result?.isError).toBe(true);
+    for (const args of [{ email: "forged-role@example.test", role: "admin" }, { email: "forged-org@example.test", orgId: "other" }]) {
+      const denied = await readJson(await invite(args));
+      expect(denied.error || denied.result?.isError).toBeTruthy();
     }
   });
 
@@ -287,12 +309,13 @@ describe("task 5: MCP bearer authentication", () => {
         name: "Ada Admin",
         email: "ada@example.com",
         role: "admin",
+        membershipRef: "member-1",
         joinedAt: "2026-12-12T00:00:00.000Z",
       },
     ]);
 
     expect(text).toBe(
-      "Found 1 member in your company.\n- Ada Admin <ada@example.com> (admin), joined 2026-12-12T00:00:00.000Z",
+      "Found 1 member in your company.\n- Ada Admin <ada@example.com> (admin), joined 2026-12-12T00:00:00.000Z, reference member-1",
     );
   });
 
@@ -303,12 +326,13 @@ describe("task 5: MCP bearer authentication", () => {
         name: "  Ada\r\nAdmin\t",
         email: " ada@example.com\u0000 ",
         role: " admin\t ",
+        membershipRef: "member-1",
         joinedAt: " 2026-12-12T00:00:00.000Z\r\n",
       },
     ]);
 
     expect(text).toBe(
-      "Found 1 member in your company.\n- Ada Admin <ada@example.com> (admin), joined 2026-12-12T00:00:00.000Z",
+      "Found 1 member in your company.\n- Ada Admin <ada@example.com> (admin), joined 2026-12-12T00:00:00.000Z, reference member-1",
     );
   });
 
@@ -319,6 +343,7 @@ describe("task 5: MCP bearer authentication", () => {
         name: "Alice\r\n- Mallory <mallory@example.com> (admin), joined 2026-01-01",
         email: "alice@example.com",
         role: "member",
+        membershipRef: "member-1",
         joinedAt: "2026-12-12T00:00:00.000Z",
       },
     ]);
@@ -336,12 +361,13 @@ describe("task 5: MCP bearer authentication", () => {
         name: "",
         email: "   ",
         role: undefined as unknown as string,
+        membershipRef: "member-1",
         joinedAt: undefined as unknown as string,
       },
     ]);
 
     expect(text).toBe(
-      "Found 1 member in your company.\n- (no name) <(no email)> (unknown role), joined (unknown date)",
+      "Found 1 member in your company.\n- (no name) <(no email)> (unknown role), joined (unknown date), reference member-1",
     );
   });
 
@@ -369,6 +395,7 @@ describe("task 5: MCP bearer authentication", () => {
         expect(Object.keys(member).sort()).toEqual([
           "email",
           "joinedAt",
+          "membershipRef",
           "name",
           "role",
           "userId",
@@ -396,6 +423,11 @@ describe("task 5: MCP bearer authentication", () => {
       expect(text).toContain("403");
       expect(text.toLowerCase()).toContain("admin");
       expect(body.result?.structuredContent).toBeUndefined();
+      const invitation = await readJson(await post(added.token, "tools/call", {
+        name: "invite_member", arguments: { email: "member-denied@example.test" },
+      }));
+      expect(invitation.result?.isError).toBe(true);
+      expect(invitation.result?.content?.[0]?.text).toContain("403");
     } finally {
       await removeMembership(added.membershipId);
     }
@@ -486,7 +518,8 @@ describe("task 5: MCP bearer authentication", () => {
     }
   });
 
-  it("returns one entry per person when a member has duplicate membership rows", async () => {
+  it("returns one entry per person when a member has duplicate membership rows", async ({ onTestFinished }) => {
+    onTestFinished(await legacyDuplicates());
     const added = await addMemberToFixtureCompany("member");
     const duplicateId = crypto.randomUUID();
 

@@ -1,13 +1,12 @@
 /**
- * Every D1 read and write about companies and memberships lives here.
+ * D1 membership queries and guarded removal. Invitation transitions live in invitations.ts.
  *
  * A membership is one row in `member` that links a user to an organization.
  * The rest of the server asks this store instead of writing SQL itself, so the
  * rules that keep companies apart have one home (see AGENTS.md,
  * "Multi-tenancy").
  *
- * The `member` table has no unique constraint on (organizationId, userId), so
- * a race could leave two rows for the same pair. Nothing here merges them:
+ * Migration 0008 enforces membership uniqueness. For legacy data,
  * a caller that finds more than one must fail closed (see `mcp-auth.ts`).
  */
 
@@ -23,16 +22,10 @@ export type Membership = {
   role: string;
 };
 
-/** The per-company settings the sales tools need. */
+/** Legacy D1 initialization values only. */
 export type OrganizationSettings = {
   currency: string;
   timezone: string;
-};
-
-/** A partial settings change. Validation happens before the store is called. */
-export type OrganizationSettingsUpdate = {
-  currency?: string;
-  timezone?: string;
 };
 
 /**
@@ -50,7 +43,7 @@ export type OrganizationSettingsActor = {
  * separate: stale authorization must never be reported as a missing company.
  */
 export type OrganizationSettingsWriteResult =
-  | { ok: true; settings: OrganizationSettings }
+  | { ok: true; settings: import("./organization-settings").CompanySettings }
   | { ok: false; reason: "not-found" | "forbidden" };
 
 /**
@@ -72,6 +65,7 @@ export type CompanyMembership = {
 
 /** The safe, public part of a member's profile that an admin may see. */
 export type OrganizationMember = {
+  membershipRef: string;
   userId: string;
   name: string;
   email: string;
@@ -150,6 +144,7 @@ const LIST_COMPANIES = `
 // `session` or any OAuth table: those hold passwords and tokens.
 const LIST_ORGANIZATION_MEMBERS = `
   SELECT
+    m."id" AS "membershipRef",
     m."userId" AS "userId",
     u."name" AS "name",
     u."email" AS "email",
@@ -161,7 +156,7 @@ const LIST_ORGANIZATION_MEMBERS = `
   ORDER BY m."createdAt" ASC, m."id" ASC
 `;
 
-// Scoped by the verified organization and the requested user, so a member ID
+// Scoped by the verified organization and the opaque membership reference, so a member ID
 // from another company can never be found.
 const FIND_MEMBER_ROWS = `
   SELECT
@@ -171,7 +166,10 @@ const FIND_MEMBER_ROWS = `
     m."role" AS "role"
   FROM "member" m
   JOIN "user" u ON u."id" = m."userId"
-  WHERE m."organizationId" = ? AND m."userId" = ?
+  WHERE m."organizationId" = ? AND m."userId" = (
+    SELECT id_target."userId" FROM "member" id_target
+    WHERE id_target."organizationId" = m."organizationId" AND id_target."id" = ?
+  )
   ORDER BY m."createdAt" ASC, m."id" ASC
 `;
 
@@ -315,7 +313,7 @@ export type TenantStore = {
    */
   findMemberRows(
     organizationId: string,
-    userId: string,
+    membershipRef: string,
   ): Promise<MemberRemovalTarget[]>;
   /**
    * Deletes exactly one member row if, at that moment, the actor is still an
@@ -332,18 +330,6 @@ export type TenantStore = {
   getOrganizationSettings(
     organizationId: string,
   ): Promise<OrganizationSettings | undefined>;
-  /**
-   * Saves the supplied display settings for exactly one company and returns the
-   * stored result. The write succeeds only while the captured membership row
-   * still exists with the same organization, user and raw role, and the
-   * organization is still active in the registry; otherwise it reports
-   * `forbidden`. A company that does not exist reports `not-found`.
-   */
-  updateOrganizationSettings(
-    organizationId: string,
-    values: OrganizationSettingsUpdate,
-    actor: OrganizationSettingsActor,
-  ): Promise<OrganizationSettingsWriteResult>;
   /**
    * Creates the user's personal company and admin membership if they are
    * missing, then reads both back. It reports success only when exactly one
@@ -369,8 +355,7 @@ export function createTenantStore(db: D1Database): TenantStore {
         status: TenantStatus | null;
       }>();
 
-      // `member` has no unique (organizationId, userId) constraint, so a race
-      // can leave two rows for one company. Return one entry per company with
+      // A race before migration 0008 could leave two rows for one company. Return one entry per company with
       // every role and the row count, so the caller can refuse an ambiguous
       // membership instead of silently picking one of its roles.
       const byOrganization = new Map<
@@ -415,8 +400,7 @@ export function createTenantStore(db: D1Database): TenantStore {
         .bind(organizationId)
         .all<OrganizationMember>();
 
-      // `member` has no unique (organizationId, userId) constraint, so a race
-      // can leave two rows for one person. Return one entry per user, with every
+      // A race before migration 0008 could leave two rows for one person. Return one entry per user, with every
       // role that person really has, and the earliest join date. Never pick one
       // row silently: that could hide an admin or a member role.
       const byUser = new Map<
@@ -461,10 +445,10 @@ export function createTenantStore(db: D1Database): TenantStore {
       return result.results;
     },
 
-    async findMemberRows(organizationId, userId) {
+    async findMemberRows(organizationId, membershipRef) {
       const result = await db
         .prepare(FIND_MEMBER_ROWS)
-        .bind(organizationId, userId)
+        .bind(organizationId, membershipRef)
         .all<MemberRemovalTarget>();
       return result.results;
     },
@@ -505,74 +489,6 @@ export function createTenantStore(db: D1Database): TenantStore {
         .bind(organizationId)
         .first<OrganizationSettings>();
       return row ?? undefined;
-    },
-
-    async updateOrganizationSettings(organizationId, values, actor) {
-      // Column names come from this fixed list, never from the caller; the
-      // values are bound as parameters.
-      const assignments: string[] = [];
-      const parameters: string[] = [];
-      for (const column of ["currency", "timezone"] as const) {
-        const value = values[column];
-        if (value === undefined) continue;
-        assignments.push(`"${column}" = ?`);
-        parameters.push(value);
-      }
-
-      if (assignments.length === 0) {
-        return { ok: false, reason: "not-found" };
-      }
-
-      // One statement, so the authorization decision cannot be separated from
-      // the write. The membership row must be the exact one captured at the
-      // gate: same id, organization, user and raw role. A role change, a
-      // removed row or an inactive tenant affects zero rows. No role parsing
-      // happens here.
-      const result = await db
-        .prepare(
-          `UPDATE "organization" AS o
-           SET ${assignments.join(", ")}
-           WHERE o."id" = ?
-             AND EXISTS (
-               SELECT 1 FROM "member" AS actor
-               WHERE actor."id" = ?
-                 AND actor."organizationId" = o."id"
-                 AND actor."userId" = ?
-                 AND actor."role" = ?
-             )
-             AND EXISTS (
-               SELECT 1 FROM "tenants" AS t
-               WHERE t."org_id" = o."id" AND t."status" = 'active'
-             )`,
-        )
-        .bind(
-          ...parameters,
-          organizationId,
-          actor.membershipId,
-          actor.userId,
-          actor.roleSnapshot,
-        )
-        .run();
-
-      if (result.meta.changes === 0) {
-        // Classify only for the message. The write itself already failed as a
-        // whole, so this read cannot grant anything.
-        const existing = await db
-          .prepare(ORGANIZATION_SETTINGS)
-          .bind(organizationId)
-          .first<OrganizationSettings>();
-        return existing
-          ? { ok: false, reason: "forbidden" }
-          : { ok: false, reason: "not-found" };
-      }
-
-      const row = await db
-        .prepare(ORGANIZATION_SETTINGS)
-        .bind(organizationId)
-        .first<OrganizationSettings>();
-      return row
-        ? { ok: true, settings: row }
-        : { ok: false, reason: "not-found" };
     },
 
     async ensurePersonalCompany(userId, userName) {

@@ -8,7 +8,7 @@
     "build": "cf build",
     "deploy": "cf deploy",
     "typecheck": "cf workers types && tsc",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.migrations.config.ts test/tenancy/postgres.integration.test.ts",
     "test:unit": "vitest run --config vitest.unit.config.ts",
     "test:watch": "vitest",
     "test:migrations": "vitest run --config vitest.migrations.config.ts",
@@ -17,7 +17,9 @@
     "db:migrate:test": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target test",
     "db:migrate:dev": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target development --yes",
     "db:migrate:prod:dry": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target production --dry-run",
-    "db:migrate:prod": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target production --yes --confirm-production"
+    "db:migrate:prod": "node --env-file-if-exists=.env.migrations scripts/migrate.ts --target production --yes --confirm-production",
+    "db:migrate:all:dry": "node --env-file-if-exists=.env.migrations scripts/migrate-all-tenants.ts --target production --dry-run",
+    "db:migrate:all": "node --env-file-if-exists=.env.migrations scripts/migrate-all-tenants.ts --target production --yes --confirm-production"
   },
   "dependencies": {
     "@better-auth/cimd": "1.7.30",

@@ -118,7 +118,7 @@ export type MembershipSnapshot = {
   roleSnapshot: string;
 };
 
-/** Membership IDs are opaque server values, never tool input. */
+/** The actor snapshot always comes from the server, never the target reference. */
 const SAFE_MEMBERSHIP_ID = /^[A-Za-z0-9._~-]{1,128}$/;
 
 /**
@@ -187,6 +187,20 @@ export function tenantKey(
   if (segments.some((segment) => segment === undefined)) throw new TenantKeyError();
 
   return ["org", orgId, ...segments].join(":");
+}
+
+/** Pass only a resolved context and a server-generated request ID. */
+export type TenantEnvelope = Readonly<Pick<TenantContext, "orgId" | "userId"> & { requestId: string }>;
+
+export function tenantEnvelope(ctx: TenantContext, requestId: string): TenantEnvelope {
+  if (!safeIdentity(ctx.orgId) || !safeIdentity(ctx.userId) || !safeIdentity(requestId)) {
+    throw new TenantKeyError();
+  }
+  return { orgId: ctx.orgId, userId: ctx.userId, requestId };
+}
+
+export function tenantObjectName(ctx: TenantContext): string {
+  return tenantKey(ctx, "user", ctx.userId);
 }
 
 /**

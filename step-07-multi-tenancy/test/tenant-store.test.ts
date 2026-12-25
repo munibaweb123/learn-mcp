@@ -122,12 +122,12 @@ describe("TenantStore.findMemberRows", () => {
     ];
     const { database, statements } = fakeD1(rows);
 
-    expect(await createTenantStore(database).findMemberRows("org-1", "user-2")).toEqual(
+    expect(await createTenantStore(database).findMemberRows("org-1", "member-2")).toEqual(
       rows,
     );
-    expect(statements[0]?.params).toEqual(["org-1", "user-2"]);
+    expect(statements[0]?.params).toEqual(["org-1", "member-2"]);
     expect(statements[0]?.sql).toContain('m."organizationId" = ?');
-    expect(statements[0]?.sql).toContain('m."userId" = ?');
+    expect(statements[0]?.sql).toContain('id_target."id" = ?');
   });
 });
 

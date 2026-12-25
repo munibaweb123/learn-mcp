@@ -22,11 +22,11 @@ export type RecordedStatement = { sql: string; params: unknown[] };
 
 export type FakeD1Options = {
   organizations?: Map<string, OrganizationRow>;
-  /** Membership rows the conditional settings UPDATE can see. */
+  /** Membership rows the settings authorization query can see. */
   members?: MemberRow[];
   /** Registry rows keyed by org id. Defaults to every organization active. */
   tenants?: Map<string, TenantRow>;
-  /** Throw from every UPDATE, to simulate a database failure. */
+  /** Throw from the authorization query, to simulate a database failure. */
   failUpdates?: boolean;
 };
 
@@ -43,58 +43,18 @@ export function createFakeD1(options: FakeD1Options = {}) {
       return {
         bind(...params: unknown[]) {
           return {
-            async run() {
-              statements.push({ sql, params });
-
-              if (!/^\s*UPDATE\s+"organization"/i.test(sql)) {
-                return { success: true, meta: { changes: 0 } };
-              }
-              if (options.failUpdates) throw new Error("D1 exploded");
-
-              // The store binds settings values first, then the organization,
-              // the membership id, the user and the raw role: all parameters.
-              const organizationId = String(params[params.length - 4]);
-              const membershipId = String(params[params.length - 3]);
-              const actorUserId = String(params[params.length - 2]);
-              const roleSnapshot = String(params[params.length - 1]);
-              const row = organizations.get(organizationId);
-              if (!row) return { success: true, meta: { changes: 0 } };
-
-              // Simulates the single EXISTS predicate: the exact membership row
-              // must still match organization, user and raw role.
-              const actor = members.find(
-                (member) =>
-                  member.id === membershipId &&
-                  member.organizationId === organizationId &&
-                  member.userId === actorUserId &&
-                  member.role === roleSnapshot,
-              );
-              const tenant = tenants.get(organizationId);
-
-              if (!actor || tenant?.status !== "active") {
-                return { success: true, meta: { changes: 0 } };
-              }
-
-              // Column names come from the SET clause the store built.
-              const setClause = sql.match(/\bSET\b([\s\S]*?)\bWHERE\b/i)?.[1] ?? "";
-              const columns = [...setClause.matchAll(/"(\w+)"\s*=\s*\?/g)].map(
-                (match) => match[1],
-              );
-              columns.forEach((column, index) => {
-                if (column === "currency" || column === "timezone") {
-                  row[column] = String(params[index]);
-                }
-              });
-
-              return { success: true, meta: { changes: 1 } };
-            },
             async first<T>() {
               statements.push({ sql, params });
-
               if (/SELECT "currency", "timezone"/.test(sql)) {
                 return (organizations.get(String(params[0])) ?? null) as T | null;
               }
-              return null as T | null;
+              if (!sql.includes("SELECT 1 WHERE EXISTS")) return null;
+              if (options.failUpdates) throw new Error("D1 unavailable");
+              const [tier, binding, org, id, user, role] = params;
+              return tier === "shared" && binding === "HYPERDRIVE" &&
+                tenants.get(String(org))?.status === "active" &&
+                members.some(m => m.id === id && m.organizationId === org &&
+                  m.userId === user && m.role === role) ? {} as T : null;
             },
             async all<T>() {
               statements.push({ sql, params });

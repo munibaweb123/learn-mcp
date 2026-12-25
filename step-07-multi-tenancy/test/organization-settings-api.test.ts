@@ -1,3 +1,5 @@
+import { createCompanySettingsStore } from "../src/company-settings-store";
+import { runTenantTransaction } from "../src/db/client";
 import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createTenantStore, type OrganizationSettings } from "../src/tenant-store";
@@ -8,10 +10,7 @@ import {
 } from "./helpers/auth-fixtures";
 
 /**
- * The real Better Auth organization update API, not a standalone schema test.
- * `auth.api.updateOrganization` checks the session, the membership and the
- * `organization:update` permission before it applies the additional-field
- * validators (currency and time zone).
+ * The real Better Auth API must refuse even valid legacy D1 settings updates.
  */
 
 let userA: AuthFixture;
@@ -41,28 +40,50 @@ async function readSettings(organizationId: string): Promise<OrganizationSetting
 }
 
 describe("Better Auth organization update API", () => {
-  it("accepts a valid ISO 4217 currency and persists it", async () => {
-    await updateOrganization(userA, userA.orgId, { currency: "USD" });
-
-    expect((await readSettings(userA.orgId))?.currency).toBe("USD");
+  it("blocks HTTP organization updates even with an authenticated cookie", async () => {
+    const before = await readSettings(userA.orgId);
+    const origin = env.BETTER_AUTH_URL;
+    const response = await userA.auth.handler(new Request(origin + "/api/auth/organization/update", {
+      method: "POST", headers: { cookie: cookieA, origin, "content-type": "application/json" },
+      body: JSON.stringify({ organizationId: userA.orgId, data: { currency: "USD" } }),
+    }));
+    expect(response.status).toBe(404);
+    expect(await readSettings(userA.orgId)).toEqual(before);
   });
 
-  it("accepts a valid IANA time zone and persists it", async () => {
-    await updateOrganization(userA, userA.orgId, { timezone: "America/New_York" });
-
-    expect((await readSettings(userA.orgId))?.timezone).toBe("America/New_York");
+  it("rolls back if local D1 authority changes during the Neon write", async () => {
+    const { orgId, userId } = await createAuthFixture();
+    const member = await env.AUTH_DB.prepare("SELECT id, role FROM member WHERE organizationId=? AND userId=?")
+      .bind(orgId, userId).first<{ id: string; role: string }>();
+    const statements: string[] = [];
+    const store = createCompanySettingsStore(env.AUTH_DB, {
+      orgId, tier: "shared", databaseBinding: "HYPERDRIVE",
+    }, (work, readOnly) => runTenantTransaction({
+      async query(sql) {
+        statements.push(sql);
+        if (sql.includes("UPDATE sales.company_settings")) {
+          await env.AUTH_DB.prepare("UPDATE member SET role='member' WHERE id=?").bind(member!.id).run();
+          return { rows: [{ currency: "EUR", timezone: "UTC", salesThreshold: "0.00", fiscalYearStart: "01-01" }] };
+        }
+        return { rows: [] };
+      },
+    }, { orgId }, work, { readOnly }));
+    const actor = { userId, membershipId: member!.id, roleSnapshot: member!.role };
+    expect(await store.update(orgId, { currency: "EUR" }, actor)).toEqual({ ok: false, reason: "forbidden" });
+    expect(statements.at(-1)).toBe("ROLLBACK");
+    expect(statements).not.toContain("COMMIT");
+    expect(await store.update(orgId, { currency: "EUR" }, actor)).toEqual({ ok: false, reason: "forbidden" });
+    expect(statements.filter(s => s === "BEGIN")).toHaveLength(1);
   });
 
-  it("persists both values together", async () => {
-    await updateOrganization(userA, userA.orgId, {
-      currency: "PKR",
-      timezone: "Asia/Karachi",
-    });
-
-    expect(await readSettings(userA.orgId)).toEqual({
-      currency: "PKR",
-      timezone: "Asia/Karachi",
-    });
+  it.each([
+    { currency: "USD" },
+    { timezone: "America/New_York" },
+    { currency: "USD", timezone: "America/New_York" },
+  ])("blocks even valid legacy D1 updates %o", async values => {
+    const before = await readSettings(userA.orgId);
+    await expect(updateOrganization(userA, userA.orgId, values)).rejects.toThrow();
+    expect(await readSettings(userA.orgId)).toEqual(before);
   });
 
   it("rejects an invalid currency through the API", async () => {

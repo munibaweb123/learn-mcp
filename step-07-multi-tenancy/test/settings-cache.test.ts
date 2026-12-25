@@ -12,7 +12,7 @@ import {
 } from "../src/settings-cache";
 import { createFakeKV } from "./helpers/fake-bindings";
 
-const settings = { currency: "USD", timezone: "America/New_York" };
+const settings = { fiscalYearStart: "01-01", salesThreshold: "0.00", currency: "USD", timezone: "America/New_York" };
 
 describe("settingsCacheKey", () => {
   it("is always tenant-prefixed", () => {
@@ -40,6 +40,14 @@ describe("createSettingsCache", () => {
     expect(SETTINGS_CACHE_TTL_SECONDS).toBe(300);
   });
 
+  it("rejects legacy entries and unexpected properties", async () => {
+    const cache = createSettingsCache(createFakeKV({ initial: {
+      "org:A:settings": JSON.stringify({ currency: "USD", timezone: "UTC" }),
+      "org:B:settings": JSON.stringify({ ...settings, orgId: "A" }),
+    } }).namespace);
+    for (const orgId of ["A", "B"]) expect(await cache.get({ orgId })).toBeUndefined();
+  });
+
   it("reads back only valid settings", async () => {
     const kv = createFakeKV({
       initial: {
@@ -61,7 +69,7 @@ describe("createSettingsCache", () => {
     const cache = createSettingsCache(kv.namespace);
 
     await cache.set({ orgId: "org-A" }, settings);
-    await cache.set({ orgId: "org-B" }, { currency: "PKR", timezone: "Asia/Karachi" });
+    await cache.set({ orgId: "org-B" }, { ...settings, currency: "PKR", timezone: "Asia/Karachi" });
 
     expect(kv.puts.map((put) => put.key)).toEqual([
       "org:org-A:settings",
@@ -69,7 +77,7 @@ describe("createSettingsCache", () => {
     ]);
     expect(await cache.get({ orgId: "org-A" })).toEqual(settings);
     expect(await cache.get({ orgId: "org-B" })).toEqual({
-      currency: "PKR",
+      ...settings, currency: "PKR",
       timezone: "Asia/Karachi",
     });
   });
@@ -94,7 +102,7 @@ describe("createSettingsCache", () => {
     const cache = createSettingsCache(kv.namespace);
 
     await expect(
-      cache.set({ orgId: "org-A" }, { currency: "pkr", timezone: "Asia/Karachi" }),
+      cache.set({ orgId: "org-A" }, { ...settings, currency: "pkr", timezone: "Asia/Karachi" }),
     ).rejects.toThrow();
     expect(kv.puts).toHaveLength(0);
   });

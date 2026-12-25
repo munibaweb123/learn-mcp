@@ -11,6 +11,7 @@ import type { AuthInfo } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import type { SalesStore } from "../src/sales-store";
 import { createServer, type SalesRunner } from "../src/server";
+import { createCompanySettingsStore } from "../src/company-settings-store";
 import { createSettingsCache } from "../src/settings-cache";
 import { createTenantStore } from "../src/tenant-store";
 import {
@@ -55,6 +56,7 @@ type SetupOptions = {
   members?: MemberRow[];
   tenants?: Map<string, TenantRow>;
   failD1?: boolean;
+  failCommit?: boolean;
   failKvDelete?: boolean;
   initialKv?: Record<string, string>;
 };
@@ -95,6 +97,25 @@ function setup(options: SetupOptions = {}) {
       createServer({
         auth: ctx.authInfo,
         tenants: createTenantStore(d1.database),
+        settings: createCompanySettingsStore(d1.database, {
+          orgId: String(ctx.authInfo?.extra?.orgId), tier: "shared", databaseBinding: "HYPERDRIVE",
+        }, async work => {
+          const pending = new Map(organizations);
+          const result = await work({
+            async query(sql, params = []) {
+              d1.statements.push({ sql, params });
+              const id = String(params[0]);
+              const row = pending.get(id);
+              if (!row) return { rows: [] };
+              const next = { currency: String(params[1] ?? row.currency), timezone: String(params[2] ?? row.timezone) };
+              pending.set(id, next);
+              return { rows: [{ ...next, fiscalYearStart: params[3] ?? "01-01", salesThreshold: params[4] ?? "0.00" }] };
+            },
+          });
+          if (options.failCommit) throw Error("Commit not confirmed");
+          for (const [id, row] of pending) organizations.set(id, row);
+          return result;
+        }),
         cache: createSettingsCache(kv.namespace),
         sales: fakeSalesRunner(),
       }),
@@ -173,7 +194,7 @@ async function call(
 }
 
 function updates(statements: RecordedStatement[]): RecordedStatement[] {
-  return statements.filter((statement) => /^\s*UPDATE\s+"organization"/i.test(statement.sql));
+  return statements.filter((statement) => /^\s*UPDATE\s+sales\.company_settings/i.test(statement.sql));
 }
 
 function text(body: JsonRpcBody): string {
@@ -192,6 +213,7 @@ describe("update_company_settings authorization", () => {
 
     expect(body.result?.isError).not.toBe(true);
     expect(body.result?.structuredContent).toEqual({
+      fiscalYearStart: "01-01", salesThreshold: "0.00",
       currency: "USD",
       timezone: "Asia/Karachi",
     });
@@ -207,6 +229,7 @@ describe("update_company_settings authorization", () => {
 
     expect(body.result?.isError).not.toBe(true);
     expect(body.result?.structuredContent).toEqual({
+      fiscalYearStart: "01-01", salesThreshold: "0.00",
       currency: "PKR",
       timezone: "America/New_York",
     });
@@ -386,7 +409,9 @@ describe("update_company_settings write-boundary authorization (simulated D1)", 
 
     await call(app.handler, { currency: "USD" }, authFor(ORG_A));
 
-    const [update] = updates(app.statements);
+    const [update] = app.statements;
+    expect(app.statements.filter(s => s.sql.includes("WHERE EXISTS"))).toHaveLength(2);
+    expect(update!.params.slice(0, 2)).toEqual(["shared", "HYPERDRIVE"]);
     expect(update).toBeDefined();
     expect(update!.params.slice(-4)).toEqual([
       ORG_A,
@@ -404,6 +429,24 @@ describe("update_company_settings write-boundary authorization (simulated D1)", 
 });
 
 describe("update_company_settings validation", () => {
+  it("keeps exact threshold digits and a recurring fiscal start", async () => {
+    const app = setup();
+    const patch = { fiscalYearStart: "12-31", salesThreshold: "9876543210123456.78" };
+    const body = await call(app.handler, patch);
+    expect(body.result?.structuredContent).toEqual({ ...START, ...patch });
+  });
+
+  it.each([
+    { fiscalYearStart: "02-29" }, { fiscalYearStart: "04-31" }, { fiscalYearStart: "01-00" },
+    { salesThreshold: 1.1 }, { salesThreshold: "-1" }, { salesThreshold: "1.001" },
+    { salesThreshold: "1e3" }, { salesThreshold: "10000000000000000" },
+    { currency: "ZZZ" }, { timezone: "+02:00" },
+  ])("refuses invalid input %o", async patch => {
+    const app = setup();
+    expect((await call(app.handler, patch)).result?.isError).toBe(true);
+    expect(app.statements).toHaveLength(0);
+    expect(app.kv.deletes).toHaveLength(0);
+  });
   it.each([
     ["currency", { currency: "pkr" }],
     ["timezone", { timezone: "Mars/Olympus" }],
@@ -458,7 +501,7 @@ describe("update_company_settings validation", () => {
 });
 
 describe("update_company_settings tenant scoping", () => {
-  it("updates only the D1 organization of the verified tenant", async () => {
+  it("updates only the Neon settings of the verified tenant", async () => {
     const app = setup();
     const otherBefore = { ...app.organizations.get(ORG_B)! };
 
@@ -470,12 +513,9 @@ describe("update_company_settings tenant scoping", () => {
     });
     expect(app.organizations.get(ORG_B)).toEqual(otherBefore);
     for (const update of updates(app.statements)) {
-      expect(update.params.slice(-4)).toEqual([
-        ORG_A,
-        "member-A",
-        "user-1",
-        "admin",
-      ]);
+      expect(update.params[0]).toEqual(ORG_A);
+      expect(update.sql).toContain("WHERE org_id = $1");
+      expect(update.sql).not.toContain(ORG_A);
     }
   });
 
@@ -511,6 +551,16 @@ describe("update_company_settings tenant scoping", () => {
 });
 
 describe("update_company_settings failures", () => {
+  it("does not invalidate or claim success on an unconfirmed commit", async () => {
+    const app = setup({ failCommit: true });
+    const body = await call(app.handler, { currency: "EUR" });
+    expect(updates(app.statements)).toHaveLength(1);
+    expect(body.result?.isError).toBe(true);
+    expect(text(body)).toContain("confirm the commit");
+    expect(app.kv.deletes).toEqual([]);
+    expect(app.organizations.get(ORG_A)).toEqual(START);
+  });
+
   it("returns a recoverable database error and does not touch the cache", async () => {
     const app = setup({ failD1: true });
     const before = { ...app.organizations.get(ORG_A)! };
@@ -518,8 +568,8 @@ describe("update_company_settings failures", () => {
     const body = await call(app.handler, { currency: "USD" });
 
     expect(body.result?.isError).toBe(true);
-    expect(text(body)).toContain("temporarily unavailable");
-    expect(text(body)).toContain("Nothing was changed");
+    expect(text(body)).toContain("confirm the commit");
+    expect(text(body)).not.toContain("Nothing was changed");
     expect(app.organizations.get(ORG_A)).toEqual(before);
     expect(app.kv.deletes).toHaveLength(0);
   });
@@ -531,6 +581,7 @@ describe("update_company_settings failures", () => {
 
     expect(body.result?.isError).not.toBe(true);
     expect(body.result?.structuredContent).toEqual({
+      fiscalYearStart: "01-01", salesThreshold: "0.00",
       currency: "USD",
       timezone: "Asia/Karachi",
     });

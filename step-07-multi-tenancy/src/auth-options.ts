@@ -1,3 +1,4 @@
+import type { CompanyFlow } from "./company-selection";
 import type { BetterAuthOptions } from "better-auth";
 import { APIError } from "better-auth/api";
 import { jwt } from "better-auth/plugins";
@@ -12,10 +13,16 @@ import {
 } from "./organization-settings";
 
 export const organizationOptions = {
+  requireEmailVerificationOnInvitation: true,
   creatorRole: "admin",
   allowUserToCreateOrganization: false,
   organizationLimit: 1,
   schema: {
+    invitation: {
+      additionalFields: {
+        inviterMembershipId: { type: "string", required: false, input: false },
+      },
+    },
     organization: {
       additionalFields: {
         isPersonal: {
@@ -29,7 +36,7 @@ export const organizationOptions = {
           required: false,
           input: false,
         },
-        // Editable company settings. The validators use Standard Schema
+        // Legacy provisioning defaults. The validators use Standard Schema
         // (Zod 4), which Better Auth 1.7.30 supports for additional fields.
         currency: {
           type: "string",
@@ -47,31 +54,13 @@ export const organizationOptions = {
     },
   },
   organizationHooks: {
-    /**
-     * Better Auth 1.7.30 does not run additionalFields validators on the
-     * organization update route: it passes the body to the adapter without
-     * parseInputData. The same schemas are therefore enforced here, before
-     * the update is written.
-     */
     beforeUpdateOrganization: async (input: {
       organization: Record<string, unknown>;
     }) => {
       const organization = input.organization;
 
-      if (organization.currency !== undefined) {
-        if (!organizationCurrencySchema.safeParse(organization.currency).success) {
-          throw new APIError("BAD_REQUEST", {
-            message: "Use a three-letter ISO 4217 currency code.",
-          });
-        }
-      }
-
-      if (organization.timezone !== undefined) {
-        if (!organizationTimezoneSchema.safeParse(organization.timezone).success) {
-          throw new APIError("BAD_REQUEST", {
-            message: "Use a valid IANA time zone, such as Asia/Karachi.",
-          });
-        }
+      if ("currency" in organization || "timezone" in organization) {
+        throw new APIError("BAD_REQUEST", { message: "Use update_company_settings." });
       }
     },
   },
@@ -81,10 +70,23 @@ export function buildAuthOptions(
   database: NonNullable<BetterAuthOptions["database"]>,
   baseURL: string,
   tenants: TenantStore,
+  flow?: CompanyFlow,
+  checkClaim?: (userId: string, organizationId: string) => Promise<unknown>,
 ) {
   return {
     database,
     baseURL,
+    // Browser sessions must not bypass the tenant-aware membership commands.
+    disabledPaths: [
+      "/organization/update",
+      ...(flow?.phase === "picker" ? [] : ["/oauth2/continue"]),
+      ...(flow?.phase === "consent" ? [] : ["/oauth2/consent"]),
+      "/organization/invite-member", "/organization/accept-invitation",
+      "/organization/reject-invitation", "/organization/cancel-invitation",
+      "/organization/add-member", "/organization/remove-member",
+      "/organization/update-member-role", "/organization/leave",
+      "/organization/create", "/organization/delete", "/organization/set-active",
+    ],
     emailAndPassword: {
       enabled: true,
     },
@@ -102,9 +104,8 @@ export function buildAuthOptions(
         create: {
           /**
            * Best effort: an after hook that throws would fail the sign-up
-           * response even though the user row already committed. The OAuth
-           * flow calls `ensurePersonalCompany` again, so a missed company is
-           * repaired on the next sign-in instead of being lost.
+           * response even though the user row already committed. OAuth only
+           * reads current memberships. It must not recreate a removed role.
            */
           after: async (user) => {
             try {
@@ -134,28 +135,21 @@ export function buildAuthOptions(
         clientRegistrationDefaultApplicationType: "infer",
         rateLimit: { register: { window: 60, max: 5 } },
         postLogin: {
-          page: "/login",
-          /**
-           * The value becomes the consent's reference id, which the access
-           * token later carries as `org_id`. It is returned only after the
-           * company and membership were both read back from D1.
-           */
-          consentReferenceId: async ({ user }) => {
-            const result = await tenants.ensurePersonalCompany(user.id, user.name);
-            return result.ok ? result.organizationId : undefined;
+          page: "/choose-company",
+          async shouldRedirect(input) {
+            if (!flow) throw new APIError("FORBIDDEN");
+            return flow.redirect(input);
           },
-          // One personal company per user, so there is nothing to choose.
-          shouldRedirect: async () => false,
+          async consentReferenceId(input) {
+            if (!flow) throw new APIError("FORBIDDEN");
+            return flow.reference(input);
+          },
         },
-        /**
-         * A company claim is added only when the token's reference id still
-         * names exactly one membership. Otherwise the token stays valid but
-         * company-less, and /mcp refuses it.
-         */
+        // Both code exchange and refresh use the provider's original reference.
         customAccessTokenClaims: async ({ user, referenceId }) => {
-          if (!user || !referenceId) return {};
-          const memberships = await tenants.findMemberships(user.id, referenceId);
-          return memberships.length === 1 ? { org_id: referenceId } : {};
+          if (!user || !referenceId || !checkClaim) throw new APIError("FORBIDDEN");
+          await checkClaim(user.id, referenceId);
+          return { org_id: referenceId };
         },
       }),
     ],

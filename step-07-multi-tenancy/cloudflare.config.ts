@@ -3,16 +3,15 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 import { resolveAuthUrl } from "./src/auth-url.ts";
 import { optionalResourceId, requireResourceId } from "./src/resource-id.ts";
 
-// Local development only. The real value comes from
-// CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE (shell or .env,
-// never .dev.vars). The fallback is an obvious placeholder so the local test
-// pool can start without pretending to be a real database; nothing in the
-// tests ever connects through it.
-const LOCAL_HYPERDRIVE_CONNECTION_STRING =
-	process.env.CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE ??
-	"postgres://placeholder:placeholder@127.0.0.1:5432/placeholder";
-
 export default defineConfig(({ mode }) => {
+	// Never serialize local connection details into a production build.
+	function hyperdrive(id: string, name: string) {
+		if (mode === "production") return bindings.hyperdrive({ id });
+		const connectionString =
+			process.env[`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${name}`] ??
+			"postgres://placeholder:placeholder@127.0.0.1:5432/placeholder";
+		return bindings.hyperdrive({ id, dev: { connectionString } });
+	}
 	// Vite evaluates this config in "production" mode for a deploy build,
 	// "development" for cf dev, and "test" for the Vitest integration.
 	// Production requires a safe public HTTPS origin; local development keeps
@@ -56,16 +55,8 @@ export default defineConfig(({ mode }) => {
 		);
 		if (!id) continue;
 
-		const localConnectionString =
-			process.env[
-				`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENT_${slot}`
-			];
-		enterpriseBindings[`HYPERDRIVE_ENT_${slot}`] = bindings.hyperdrive({
-			id,
-			...(localConnectionString
-				? { dev: { connectionString: localConnectionString } }
-				: {}),
-		});
+		const name = `HYPERDRIVE_ENT_${slot}`;
+		enterpriseBindings[name] = hyperdrive(id, name);
 	}
 
 	return {
@@ -85,10 +76,7 @@ export default defineConfig(({ mode }) => {
 				// Local development reads its connection string from
 				// CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE (shell
 				// or .env, never .dev.vars), as the Hyperdrive docs describe.
-				HYPERDRIVE: bindings.hyperdrive({
-					id: sharedHyperdriveId,
-					dev: { connectionString: LOCAL_HYPERDRIVE_CONNECTION_STRING },
-				}),
+				HYPERDRIVE: hyperdrive(sharedHyperdriveId, "HYPERDRIVE"),
 				...enterpriseBindings,
 				AUTH_DB: bindings.d1({
 					id: authDbId,

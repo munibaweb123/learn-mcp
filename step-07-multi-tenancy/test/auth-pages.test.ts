@@ -67,13 +67,13 @@ function cookiePair(setCookie: string | null): string {
   return (setCookie ?? "").split(";")[0] ?? "";
 }
 
-async function registerClient(name: string): Promise<string> {
+async function registerClient(name: string, redirects = [REDIRECT_URI]): Promise<string> {
   const response = await exports.default.fetch(`${ORIGIN}/api/auth/oauth2/register`, {
     method: "POST",
     headers: { "content-type": "application/json", origin: AUTH_ORIGIN },
     body: JSON.stringify({
       client_name: name,
-      redirect_uris: [REDIRECT_URI],
+      redirect_uris: redirects,
       token_endpoint_auth_method: "none",
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
@@ -90,13 +90,14 @@ async function registerClient(name: string): Promise<string> {
 async function startFlow(
   cookie: string,
   client = clientId,
+  redirect = REDIRECT_URI,
 ): Promise<{ cookie: string; consentQuery: string }> {
   const challenge = await pkce();
 
   const authorize = new URL(`${ORIGIN}/api/auth/oauth2/authorize`);
   authorize.searchParams.set("response_type", "code");
   authorize.searchParams.set("client_id", client);
-  authorize.searchParams.set("redirect_uri", REDIRECT_URI);
+  authorize.searchParams.set("redirect_uri", redirect);
   authorize.searchParams.set("scope", "openid profile");
   authorize.searchParams.set("state", "state-123");
   authorize.searchParams.set("code_challenge", challenge);
@@ -149,6 +150,28 @@ async function consentCount(): Promise<number> {
 }
 
 describe("consent session binding and CSRF", () => {
+  it("allows only the selected registered HTTPS callback path in CSP, excluding its query", async () => {
+    const destination = REDIRECT_URI + "?client=fixture";
+    const client = await registerClient("Multiple callbacks", [destination, "https://other.example.test/return"]);
+    const { consentQuery } = await startFlow(cookieA, client, destination);
+    const { response } = await getConsentPage(consentQuery, cookieA);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-security-policy")).toBe(
+      `default-src 'none'; frame-ancestors 'none'; form-action 'self' ${REDIRECT_URI}; base-uri 'none'`,
+    );
+  });
+
+  it("refuses registered paths with policy delimiters or encoded separators", async () => {
+    const redirects = [";extra", ",extra", "%2Fextra"].map(suffix => REDIRECT_URI + suffix);
+    const client = await registerClient("Unsafe paths", redirects);
+    for (const redirect of redirects) {
+      const { consentQuery } = await startFlow(cookieA, client, redirect);
+      const { response } = await getConsentPage(consentQuery, cookieA);
+      expect(response.status).toBe(403);
+      expect(await response.text()).not.toContain("<form");
+    }
+  });
+
   it("rejects a consent query from another session on GET", async () => {
     const { consentQuery } = await startFlow(cookieA);
     const otherCookie = cookieB;

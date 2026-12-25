@@ -5,34 +5,22 @@
  * company: `org:<orgId>:settings`. There is no global or default key to fall
  * back to, because a shared entry would hand one company another's settings.
  *
- * KV is a cache only. The `organization` row in D1 stays the source of truth,
- * and a stale or missing entry is always safe to read past.
+ * Neon is authoritative.
  */
-import { z } from "zod";
-import {
-  organizationCurrencySchema,
-  organizationTimezoneSchema,
-} from "./organization-settings";
+import { companySettingsSchema as cachedSettingsSchema, type CompanySettings } from "./organization-settings";
 import { tenantKey } from "./tenant";
-import type { OrganizationSettings } from "./tenant-store";
 
 /** Five minutes, as approved in TENANCY.md section H. */
 export const SETTINGS_CACHE_TTL_SECONDS = 300;
-
-/** Only a complete, valid settings object is ever cached or returned. */
-const cachedSettingsSchema = z.object({
-  currency: organizationCurrencySchema,
-  timezone: organizationTimezoneSchema,
-});
 
 /** The only context a cache key needs: a verified organization. */
 export type SettingsCacheContext = { orgId: string };
 
 export type SettingsCache = {
   /** The cached settings, or undefined when absent, expired or malformed. */
-  get(ctx: SettingsCacheContext): Promise<OrganizationSettings | undefined>;
+  get(ctx: SettingsCacheContext): Promise<CompanySettings | undefined>;
   /** Stores validated settings for five minutes. */
-  set(ctx: SettingsCacheContext, settings: OrganizationSettings): Promise<void>;
+  set(ctx: SettingsCacheContext, settings: CompanySettings): Promise<void>;
   /** Deletes this company's one settings key. */
   invalidate(ctx: SettingsCacheContext): Promise<void>;
 };

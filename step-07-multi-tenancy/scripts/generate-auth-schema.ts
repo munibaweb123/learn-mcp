@@ -16,7 +16,7 @@ const tenants: TenantStore = {
   findMemberships: async () => [],
   firstOrganizationId: async () => undefined,
   getOrganizationSettings: async () => undefined,
-  updateOrganizationSettings: async () => ({ ok: false, reason: "not-found" }),
+
   ensurePersonalCompany: async () => ({ ok: false, reason: "unavailable" }),
 };
 

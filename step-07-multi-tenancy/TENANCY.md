@@ -1,25 +1,22 @@
 # TENANCY.md — Step 07 Multi-Tenancy Decision Record
 
-Status: **partially implemented, not deployed or runtime-verified**. This is the design record,
-kept in step with the code that now exists. "Implemented" below means the code exists and its
-focused tests pass; it does not mean the whole assignment is complete or has been verified
-against a deployed server.
+**Status — implemented and deployed.** The operator reported Worker version 7 in production.
+The release record below separates reported deployment details, local validation and observations
+from Claude and ChatGPT. It describes historical checks, not current service health.
 
 | Area | Status |
 |---|---|
 | Isolation decision, registry design and tier architecture | Recorded in this document |
-| Trusted tenant context, membership/role checks and `tenantKey` | Implemented (`src/tenant.ts`, `src/mcp-auth.ts`) |
+| Trusted tenant context, membership/role checks and `tenantKey`, `tenantObjectName`, `TenantEnvelope` | Implemented (`src/tenant.ts`, `src/mcp-auth.ts`) |
 | Tenant registry table and read-only registry lookup | Implemented (`migrations/0006_tenants.sql`, `migrations/0007_tenants_enterprise_binding_unique.sql`, `src/tenant-registry.ts`): one enterprise organization per binding, enforced in D1 |
 | Shared-tier routing | Implemented (`src/tenant-router.ts`) |
-| Dedicated/enterprise routing | Implemented in source (`src/tenant-router.ts`): static switch over three enterprise slots. No live enterprise database or RLS evidence is recorded here |
-| RLS policies and connector-role migrations | SQL written; covered by source tests. Live PostgreSQL evidence is not recorded here |
-| Company settings read/update and KV cache invalidation | Implemented (`src/server.ts`, `src/settings-cache.ts`, `src/tenant-store.ts`) |
+| Dedicated/enterprise routing | Implemented in source (`src/tenant-router.ts`): static switch over three enterprise slots. Local tests use simulated Hyperdrive bindings |
+| RLS policies and connector-role migrations | Verified on local PostgreSQL 17.12 with forced RLS and restricted roles |
+| Company settings read/update and KV cache invalidation | Implemented (`src/server.ts`, `src/settings-cache.ts`, `src/company-settings-store.ts`) |
 | `list_my_companies` | Implemented (`src/server.ts`, `src/tenant-store.ts`): only companies the caller can currently use |
 | `remove_member` | Implemented (`src/server.ts`, `src/tenant-store.ts`): owner/admin only, one conditional DELETE |
-| Member invite and per-company SSO | **Not implemented** (invite is blocked on email verification; see the note below) |
-| Deployment and cross-client verification in Claude/ChatGPT | **Not yet done** |
-
-Platform-dependent parts are flagged as **NOT VERIFIED** rather than assumed.
+| Member invitations | Manual mailbox proof and signed-in acceptance implemented. Successful acceptance reported in production. Per-company SSO is optional and outside this implementation. |
+| Deployment and clients | Recorded client sessions show tenant-scoped sales and settings results. See the [evidence index](#client-evidence-index) for the limits of these demonstrations. |
 
 A tenant is one customer company. The server serves many companies from one deployment, and no
 company may ever read another's data. The company always comes from the verified access token,
@@ -112,6 +109,8 @@ type TenantContext = {
   userId: string;
   role: string;      // current role(s) read from D1, e.g. "admin" or "member"
   tier: TenantTier;
+  membershipId: string; // exact D1 membership row
+  roleSnapshot: string; // raw stored value for write-boundary checks
 };
 ```
 
@@ -119,8 +118,10 @@ type TenantContext = {
 |---|---|---|
 | `userId` | `sub` claim of the verified OAuth access token | Never from tool input |
 | `orgId` | `org_id` claim of the verified token (chosen when the user connects) | Never from tool input; no switch-company tool exists |
-| `role` | Re-read from the D1 `member` row on every request (`parseRoles`) | A stale token cannot grant a role |
+| `role` | D1 membership roles normalized by `parseMembershipRoles` on each request | A stale token cannot grant a role |
 | `tier` | Server-side registry row for `orgId` | Never from the token, a tool, or a client |
+| `membershipId` | The unique matching D1 member row | Detect replacement of that membership |
+| `roleSnapshot` | Unmodified role string from the same row | Compare against current authority at protected writes |
 
 **Membership verification:** `findMemberships(userId, orgId)` in D1 on every request.
 - 0 rows (removed, or never a member): refuse, generic message.
@@ -138,13 +139,23 @@ fallback**. The shared tier is used only for an explicit registry row with `tier
 never sent to the shared database. A missing or inactive tenant record is never treated as a
 valid tenant.
 
-**Fail-closed behavior:** missing/empty `org_id` or `sub`, missing membership, ambiguous
-membership, a missing or inactive tenant record, invalid tier, or a missing secret all stop the
-call before any data access.
+**Request boundary.** [MCP authentication](src/mcp-auth.ts) and [tenant resolution](src/tenant.ts)
+read authentication and registry data before access to business rows. Missing identity, ambiguous
+membership, unsupported roles, inactive tenants and invalid routes fail closed. No tool exposes
+a company or user ID selector. Strict schemas reject extra fields. Other schemas can discard
+them and still run the supported operation under the verified identity. The
+[isolation tests](test/tenancy/isolation.test.ts) cover both outcomes.
 
-**Client-supplied organization IDs:** no tool, resource or prompt accepts `org_id` or `user_id`.
-Tool input schemas must reject them (a Zod strict object, or simply no such field), and tests must
-send one and prove it is ignored or rejected.
+### Where the server uses company data
+
+| Surface | Access boundary |
+|---|---|
+| Sales and design comparison | [Tool handlers](src/server.ts) use the authenticated company and the routed transaction. `describe_schema` uses a separate catalog client for metadata only. |
+| Identity and membership | `whoami` reads the verified request context. D1 scopes membership operations to the current company, except that `list_my_companies` enumerates the caller's own eligible memberships. |
+| Settings and KV | The routed Neon row and company-specific KV key share the same verified company. Cached settings never grant permissions. |
+| OAuth and invitations | Browser sessions, signed authorization state for OAuth, action-specific CSRF proofs and live eligibility checks protect the relevant operations. |
+| Resources and prompts | No handlers are registered. The suite checks refusal of unsupported requests, so these cases exercise handler absence. |
+| Logs | `logSalesFailure` uses safe database error fields. Some other handlers log caught errors directly. Treat logs as private. Universal tenant prefixes and redaction have not been verified. |
 
 ---
 
@@ -156,8 +167,8 @@ function tenantKey(ctx: TenantContext, ...parts: string[]): string;
 // e.g. tenantKey(ctx, "settings") -> "org:<orgId>:settings"
 
 /** A globally unique Durable Object name for this tenant. */
-function tenantObjectName(ctx: TenantContext, ...parts: string[]): string;
-// e.g. tenantObjectName(ctx, "draft-order") -> "org:<orgId>:draft-order"
+function tenantObjectName(ctx: TenantContext): string;
+// e.g. tenantObjectName(ctx) -> "org:<orgId>:user:<userId>"
 
 /** Carried by every background message, Workflow, task and event. */
 type TenantEnvelope = {
@@ -167,8 +178,7 @@ type TenantEnvelope = {
 };
 ```
 
-`tenantKey` is implemented today. `tenantObjectName` and `TenantEnvelope` are planned contracts
-for later steps.
+Use `tenantEnvelope(ctx, requestId)` with a server-generated request ID. It copies only the verified company and user IDs plus that request ID. No background infrastructure is required here.
 
 Rules:
 - `orgId` must match the same safe-segment pattern the server already uses for identity values
@@ -184,18 +194,12 @@ Rules:
 
 ## E. Tenant router
 
-```ts
-type TenantDestination = {
-  /** Approved binding name from the registry allowlist, e.g. "HYPERDRIVE". */
-  binding: string;
-};
-
-function withTenantDatabase<T>(
-  ctx: TenantContext,
-  work: (tx: TenantQueryClient) => Promise<T>,
-  options?: { readOnly?: boolean },
-): Promise<T>;
-```
+[Worker request wiring](src/index.ts) validates the request context, reads the D1 registry
+again and calls [`selectTenantConnection`](src/tenant-router.ts). The business handlers receive
+scoped operations. [`forTenant`](src/db/client.ts) sets `app.tenant_id` with transaction-local
+`set_config` on the selected connection, including on the dedicated route. The caller cannot
+choose a binding. The reported deployment uses `HYPERDRIVE` and `HYPERDRIVE_ENT_1`.
+[Worker configuration](cloudflare.config.ts) declares an enterprise slot only when configured.
 
 - **Shared routing:** `tier = "shared"` → the single shared Hyperdrive binding → the existing
   `forTenant()` transaction discipline.
@@ -211,8 +215,9 @@ function withTenantDatabase<T>(
 - **Missing/invalid registry entry:** a missing row, an unknown tier, an inactive or unsupported
   status, or an unapproved binding → refuse with a configuration or tenant error (Section C).
   Never fall back to the shared database.
-- **Connection failures:** mapped through the existing `db/errors.ts` helpers to a safe message;
-  no connection string or host is ever returned or logged.
+- **Connection failures.** The [database error helpers](src/db/errors.ts) provide safe
+  messages and log fields for sales failures. Keep connection strings and hosts out of
+  responses and logs.
 - **Cache behavior:** the routing decision is **not** cached across requests. A stale route is a
   security decision, so if it is later cached it must be in KV under a tenant key, invalidated on
   registry change, and never shared across tenants.
@@ -341,9 +346,9 @@ consistent remains a manual operator responsibility.
 **Local evidence versus production evidence.** The repository proves the migration's SQL shape
 with a source test, and the partial unique index with local D1 tests (shared rows reuse
 `HYPERDRIVE`; one enterprise organization per slot; duplicates rejected). These run against the
-local Vitest D1 database only. They are **not** evidence that a deployed D1 database has the index:
-the operator must run the preflight query, apply `0007` to that database, and verify the index
-there before relying on it.
+local Vitest D1 database only. Migration 0007 is part of the reported eight-migration D1
+deployment. Confirm the index and duplicate checks from the target's own records when auditing
+a deployment. The local test alone cannot establish the state of that index in production.
 
 ---
 
@@ -352,22 +357,115 @@ there before relying on it.
 | Tool | Who | Reads/writes | Tenant source | Notes |
 |---|---|---|---|---|
 | `list_my_companies` | Any signed-in member (implemented) | Reads the caller's own memberships in D1, with the registry status | `userId` from token | Returns the caller's companies and tells them to reconnect to work in another one. No tool switches the company. A company is listed only when it is active in the registry, has exactly one member row and a supported role. |
+| `list_company_members` | Caller with the `admin` role | Reads the current company's members from D1 | Verified company | No input fields. Member details and references are private. |
 | `get_company_settings` | Member of the current company | Reads settings for `orgId` | Tenant context | Never accepts an org ID. |
-| `update_company_settings` | **Owner or admin** | Writes the D1 `organization` row, then invalidates the KV cache | Tenant context + fresh role check | Validates ISO 4217 currency and IANA time zone. A member is refused. Cache invalidation is limited to `org:<orgId>:settings`. |
-| `invite_member` | **Not implemented** | Would create an invitation for `orgId` through the Better Auth adapter | Tenant context | Blocked: the approved acceptance flow requires verified email ownership, and this server has no email verification or email delivery configured. |
-| `remove_member` | **Owner or admin** (implemented) | Deletes exactly one member row in `orgId` with one conditional DELETE | Tenant context + fresh role | Takes only the target `userId`. Refuses self-removal, duplicate rows, unsupported roles, an admin removing an owner, and the last owner or admin. |
+| `update_company_settings` | **Owner or admin** | Updates the routed Neon row, then invalidates this company's KV entry | Tenant context + fresh role check | Validates ISO 4217 currency and IANA time zone. A member is refused. Cache invalidation is limited to `org:<orgId>:settings`. |
+| `invite_member` | Current admin or owner | Better Auth adapter creates a pending member invitation in D1 | Verified tenant context | Valid for 24 hours. The server sends no email. Acceptance requires a matching verified mailbox. |
+| `remove_member` | **Owner or admin** (implemented) | Deletes exactly one member row in `orgId` with one conditional DELETE | Tenant context + fresh role | Takes only the target `membershipRef`. Refuses self-removal, duplicate rows, unsupported roles, an admin removing an owner, and the last owner or admin. |
 
-Member versus administrator: members can read settings and list their companies; only owners and
-admins can change settings or remove members. Every privileged tool re-checks the fresh D1 role,
-returns a clear 403-style error to members, and takes no `org_id` or actor `user_id` argument.
+Members may read settings and list their own companies. The write handlers check the current
+owner or admin role and return a 403-style tool error to ordinary members. Invitation creation
+also requires an exact `owner` or `admin` role snapshot. The member directory specifically
+checks for `admin`. No privileged operation accepts an actor ID or a company ID.
+
+### Company selection during authorization
+
+The Worker uses the active memberships shown by `list_my_companies`. No eligible
+company means access is refused. One is selected automatically. With multiple
+companies, Better Auth redirects to `/choose-company` before checking consent.
+The Worker binds that signed query to the user and session, since the provider
+only signs the session into the later consent query. Each browser flow has its
+own CSRF cookie. Choosing a company does not set a session-wide preference.
+
+The selection store from migration 0003 binds the authorization fingerprint,
+client, user, session and company for at most ten minutes. Fresh consent consumes
+the selection when the signed-in user submits a decision. Cached consent consumes
+it before releasing the callback. A failed continuation requires a fresh OAuth
+request. The provider can resolve the same reference more than once in a request,
+so it is held only for that request. Both code exchange and refresh recheck the
+original company against current membership and the registry.
+
+[CompanyFlow](src/company-selection.ts) rechecks eligibility and consumes the stored selection.
+Local tests cover fresh and cached consent, concurrent tabs, refresh and MCP calls. A newly
+created organization without an active registry entry cannot grant MCP access.
+
+### Native browser forms and OAuth callbacks
+
+Local Chromium runs reproduced a null Origin on native form submissions under the old
+`no-referrer` policy. The [Worker](src/index.ts) now sends `Referrer-Policy: strict-origin`
+and `Cache-Control: no-store` on the picker, consent and invitation pages. Cross-origin
+referrers exclude private paths and queries. Origin and CSRF checks remain in place.
+Invitation verification and acceptance keep `form-action 'self'` and distinct session-bound
+proofs. The [invitation browser regression](test/invitations.chromium.mts) checks form delivery
+with controlled operation boundaries. [D1 invitation tests](test/invitations.test.ts) cover
+expiry, attempts, acceptance, replay and rollback.
+
+Chromium also blocked cross-origin OAuth callback navigation after a successful redirect
+under the old self-only form policy. For both picker and consent, `oauthFormPolicy` requires
+a single client and redirect parameter, an enabled client and an exact registered URI match.
+It checks canonical syntax and permits HTTPS externally, with a narrow local HTTP loopback
+exception. Only the validated origin and path enter the external CSP source. The query stays
+out of CSP. The policy still restricts default sources, framing and base URLs. Provider
+redirect checks, signed queries, state and PKCE remain separate controls.
+
+The [OAuth browser regression](test/oauth.chromium.mts) checks native callback delivery,
+state, code exchange, cached consent, replay rejection and recovery with a fresh authorization.
+An interrupted navigation can leave consent persisted and the selection spent. The local
+reproductions explain browser failure modes without proving the cause of every past incident.
+
+### Manual mailbox verification and invitation acceptance
+
+This procedure is for a later authorized deployment. Before applying D1 migration 0008, check
+for duplicate member pairs and pending invitations with the same company and lowercased
+address. Stop and reconcile any duplicates explicitly. The unique indexes refuse ambiguous
+data. Retire any old pending invitations lacking an inviter membership snapshot before rollout.
+Apply 0008 before enabling the new Worker. The migration does not mark any mailbox verified.
+
+1. A current admin calls `invite_member` with just the intended recipient's email. Share the
+   returned private link directly with that person. The role is always `member`. A link
+   expires after 24 hours. An administrator can issue a fresh invitation after expiry.
+2. The recipient signs in or signs up through the existing connector OAuth page in the same
+   browser profile, then opens the link at the approved Worker origin. A browser session is
+   required even if a connector is already authorized. An existing verified matching account
+   can review the company and select **Accept as member** immediately.
+3. If the page requests mailbox proof, the recipient gives the trusted operator only the
+   invitation UUID (the `id` query value). The operator checks the request through the
+   established support channel. Never take the destination mailbox from a message or caller.
+4. In a private, unrecorded interactive terminal in this step, with the approved Step 07
+   `AUTH_DB_ID` and authenticated project-local Cloudflare CLI, the operator runs
+   `node scripts/verify-invitee-email.ts --issue-step07`. Enter the UUID, then type `ISSUE`.
+   This writes one challenge to the approved production D1 database. It cannot grant membership
+   or set a verification flag. The terminal displays the database-matched address and code once.
+5. Using a trusted mailbox, manually send the code only to that displayed address. Include the
+   company and expiry. Tell the recipient to enter it only on the approved Worker invitation
+   page and ignore unsolicited codes. Never send the code to the inviter, paste it into chat,
+   place it in a URL, or retain it in a transcript. Close the private terminal after delivery.
+   The operator is trusted with this short-lived code. The Worker sends no email.
+6. The recipient enters the code and selects **Verify email**. Follow **Review invitation**,
+   check the company, then explicitly select **Accept as member**. Verification alone never
+   joins a company. Existing OAuth tokens retain their original company. Reconnect to select an active company.
+7. If delivery fails, five guesses are exhausted, or the terminal result is uncertain, wait
+   for expiry before issuing another challenge. An expired invitation requires a new invitation.
+   Never set `emailVerified` by hand. A rejected or ambiguous acceptance should be checked
+   against the membership and invitation state before taking further action.
+
+A random 128-bit code expires after 15 minutes or at invitation expiry, whichever comes first.
+D1 stores only its invitation-bound SHA-256 digest and the recipient, expiry and attempt state.
+The generic Better Auth verification table lacks atomic attempt counters. Migration 0008 uses
+a dedicated record and a trigger to consume proof and update Better Auth's user flag together.
+The acceptance POST rechecks the live verified address, company and inviter authority.
+A second trigger makes the invitation transition and membership insert indivisible. Browser
+forms bind CSRF protection to the session, invitation and action. Direct organization membership
+mutation endpoints are disabled. The local test suite uses local-only D1 and generated codes.
 
 ### Member removal: guarantees and limits
 
 - **Verified inputs only.** The actor's user and company come from the verified access token, and
   their role was re-read from D1 by the request gate. The tool's only argument is the target's
-  `userId`; no organization, actor or role can be supplied by the caller.
-- **Target scope.** The target is looked up with `organizationId = verified company AND
-  userId = argument`, so a user ID from another company is never found.
+  `membershipRef` from the authorized `list_company_members` response.
+- **Target scope.** The opaque D1 member row ID resolves only inside the verified company.
+  The lookup returns all rows for that local user so duplicates fail closed. A new membership
+  receives a new reference. No target user ID or actor snapshot is accepted as input.
 - **One conditional DELETE.** The security guarantee is a single statement
   (`REMOVE_MEMBER` in `src/tenant-store.ts`), not a separate count and delete. It deletes only if
   the row still matches its id, company, user and exact stored role, the target is not the actor,
@@ -379,36 +477,193 @@ returns a clear 403-style error to members, and takes no `org_id` or actor `user
   database where they are serialized. Two removals cannot interleave between their checks and
   their deletes: the second runs after the first and sees the new counts. This is statement-level
   atomicity, not a multi-statement transaction.
+- **Adapter boundary.** The Worker first checks the exact target membership through Better Auth's
+  adapter. Its D1 dialect disables interactive transactions and its delete filters cannot express
+  the conditional actor, tenant and last-administrator subqueries. The final write therefore
+  remains a guarded SQL statement. An unconditional adapter delete would lose those protections.
 - **Better Auth hooks.** The delete is direct store SQL, not the session-based
   `/organization/remove-member` endpoint, so its `beforeRemoveMember` and `afterRemoveMember`
   hooks do not run. In this configuration they have no required side effect to reproduce: teams
   are disabled (no team-member cleanup), no email is sent, and there is no audit system in this
   step. No hook is claimed to have run.
-- **Verification.** Covered by Node unit tests and recording-fake-D1 source tests only. It has
+- **Verification.** Covered by Node and local Workers D1 tests. It has
   **not** been verified against a live D1 database in this phase.
 
 ---
 
-## H. KV settings cache
+## H. Neon settings and KV consistency
 
-- **Key:** `tenantKey(ctx, "settings")` → `org:<orgId>:settings`.
-- **Value:** the validated settings object.
-- **TTL:** 300 seconds (provisional; tune later).
-- **Invalidation:** after a successful D1 update, delete only this key. The update tool does not
-  write the new value into the cache.
-- **KV unavailable:** read past the cache to the D1 `organization` row (the source of truth) and
-  log; never fall back to a global key or another tenant's entry. If invalidation fails after a
-  successful update, report the saved values with a stale-cache warning.
-- **Collision protection:** the key starts with the validated `orgId`; no unvalidated segment is
-  concatenated; the same helper is used for every cache in later steps.
+The Worker reads and updates `sales.company_settings` through the same verified
+route and transaction-local tenant context as sales. Missing rows fail closed.
+D1 currency and timezone are initialization inputs only. The organization
+update endpoint is disabled and its server hook rejects settings changes.
+
+Use an uppercase currency code from the ISO currency list pinned in 0026,
+an IANA timezone recognized by both runtimes, a recurring `MM-DD` fiscal
+start (February 29 is not annual), and a nonnegative decimal string with
+up to 16 integer and two fractional digits. Thresholds are returned with two
+fractional digits. The server manages the timestamp. The connector can read
+the key and four fields and update only those four fields. Only the operator
+initializes settings. RLS isolates companies, while the Worker enforces roles.
+
+The request gate checks current membership. For writes, the Worker also checks
+the exact membership ID, user, raw role, organization, active status, tier and
+binding in D1 before writing and immediately before returning to the Neon
+commit. A failed final check causes rollback. A revocation or registry change
+after that check can still race commit because D1 and Neon have no shared
+transaction. An uncertain commit needs authoritative inspection before retry.
+
+Reads use `tenantKey(ctx, "settings")` with a 300-second TTL. Missing, malformed
+or legacy values and KV failures fall through to Neon. Population is best effort.
+Only a confirmed commit triggers deletion of that company's key. Deletion
+failure returns the saved values with a warning. KV propagation is eventual.
+An older concurrent read may populate after deletion and start a new TTL.
+Never use cached settings for authorization or assume immediate read-after-write.
+
+### Operator transition and new tenants
+
+1. Freeze legacy settings writes and registry changes during cutover. Apply
+   migration 0026 through the existing all-tenant runner on shared and active
+   dedicated databases. Verify the migration ledger and effective privileges.
+   Separately migrate a provisioning dedicated database before initialization
+   because active-only discovery omits it.
+2. Use the same operator environment as the production all-tenant runner,
+   including the approved `AUTH_DB_ID`, `STEP07_AUTH_D1_DATABASE`, shared and
+   dedicated operator connections and expected identities. Keep
+   `EXPECTED_BRANCH_STEP07_PRODUCTION_HYPERDRIVE_ENT_1` in the ignored
+   `.env.migrations` file. Supply the approved branch from independent operator
+   records. The [settings CLI](scripts/company-settings.ts) retains the shared
+   branch pin and checks the enterprise value against a separately reviewed
+   SHA-256 fingerprint before connecting. Anyone with a candidate identifier
+   can check it against the public fingerprint. After connecting, the CLI
+   independently verifies the actual database name and Neon branch before
+   starting the tenant transaction. Review and pin any future dedicated slot
+   before use. This operator-only change requires no Worker redeployment.
+
+   Phase 7O.3-B local regression results were 27 settings tests and 108 related
+   migration tests passed, with no failures, skips or TODOs in these runs.
+   These 135 focused passes overlap earlier coverage and are reported separately
+   from the Phase 7N totals.
+3. Run `node --env-file-if-exists=.env.migrations scripts/company-settings.ts --preview`.
+   Review the read-only counts and per-binding outcomes for all active and
+   provisioning organizations. Missing rows are candidates. Review divergence
+   manually. Initialized Neon values always win.
+4. Only with separate write authorization, replace `--preview` with
+   `--apply --confirm-production`. This repeats preview, checks the route and
+   source snapshot, inserts missing rows with January 1 and zero defaults,
+   and reconciles. Transactions commit independently per company. On any
+   interruption use `--reconcile` first. Exit 1 signals failure or missing
+   rows during reconciliation. Exit 2 flags currency or timezone differences,
+   including legitimate edits since initialization. No overwrite occurs.
+5. Reconcile and resolve discrepancies before releasing the Worker and
+   unfreezing writes. For future tenants keep the registry in `provisioning`
+   until the same procedure confirms initialization, then separately authorize
+   activation. Do not reuse organization IDs or activate an unmigrated target.
 
 ---
+
+## Local release evidence for Phase 7L-D.2
+
+See the [production checklist](docs/release-7ld2.md) for the freeze, migration order, policy checks and recovery.
+
+- Local Workers, Better Auth, D1 and KV passed. The tenancy suite exercises foreign references,
+  removed membership, unauthorized company selection, cache separation and all ten tool schemas.
+  Unsupported order lookup, note and resource URIs and prompts return errors. Those checks prove
+  absence of handlers. They cannot demonstrate row filtering in a feature that does not exist.
+- Shared and dedicated routes use real local registry rows and simulated binding destinations.
+  Guarded sign-in and OAuth run locally. The guarded MCP sales read uses simulated SQL results.
+- With RUN_LOCAL_RLS_TESTS=true and the restricted DATABASE_URL_LOCAL_TEST_RLS configured per
+  [local provisioning](docs/rls-test-role-provisioning.md), npm test also ran the PostgreSQL probe.
+  Without opt-in it reports that test skipped. A real local PostgreSQL database hid guessed foreign
+  orders and returned no foreign revenue when the test removed the monthly revenue SQL predicate.
+  The demo tenant returned data as a positive control. All 29 exact policies matched.
+- The historical report lists 122 Worker, 220 Node unit and 1,057 migration/operator passes.
+  Those entries sum to 1,399. The PostgreSQL probe ran through both `npm test` and the
+  migration suite. The Worker configuration excludes that file and the npm script runs it
+  separately. Without the per-test logs it is unclear which totals include that invocation.
+  Count the probe once as evidence and leave the historical distinct total unconfirmed.
+  The migration run recorded 134 skips and two concurrency TODOs.
+- At that checkpoint, the recorded preflight reached Neon 0025 and D1 0007. The
+  [cutover checklist](docs/release-7ld2.md) describes procedures and local rehearsals.
+  The later operator report below supersedes the old pending-deployment status.
+
+### What the foreign-order test proves
+
+The [PostgreSQL integration test](test/tenancy/postgres.integration.test.ts) creates an
+order under each of two synthetic company contexts. Under each context, an unrestricted
+order scan sees only that company's order. A lookup by the other company's exact order ID
+returns no rows in either direction. Separately, the test removes the tenant predicate from
+the real monthly revenue query. It observes rows for the populated control and no rows for
+the isolated probe. These are historical local RLS results under a restricted role.
+
+[`npm test`](package.json) runs the probe separately from the [Worker suite](vitest.config.ts)
+using the [migration configuration](vitest.migrations.config.ts). The
+[local database guard](test/helpers/rls-test-database.ts) requires explicit opt-in.
+A skipped probe contributes no new database evidence. The deployed sales tool exposes
+predefined questions. **Individual foreign-order retrieval by ID was not demonstrated in
+Claude or ChatGPT.** An unsupported MCP operation and a database lookup returning zero
+rows exercise different boundaries.
+
+## Phase 7N release record
+
+### Recorded local validation
+
+| Phase 7N.6-C.8 validation | Passed |
+|---|---:|
+| Distinct Vitest tests | 1,179 |
+| Native OAuth Chromium scenarios | 31 |
+| Native invitation Chromium scenarios | 4 |
+| Combined | **1,214** |
+
+The reported run had **zero failures, 357 skipped and two TODOs**. Skips and TODOs are
+excluded from passes. The [concurrency TODOs](test/migrations/0011.integration.test.ts)
+concern compatible `FOR SHARE` locks and a conflicting concurrent state update. The Phase 7N
+total stands on its own. It does not include earlier runs or establish that every opt-in
+integration test ran. These counts come from the supplied validation summary.
+
+### Historical production reports
+
+The following figures come from the operator's Phase 7O reconciliation. Earlier reports
+also identify version 7 as deployed. No production ledger exports, per-database policy
+results or timestamped deployment response were available here to independently verify
+the exact figures. They describe a historical deployment, not a live status check.
+
+| Target | Operator-reported result | Local cross-check |
+|---|---|---|
+| Shared Neon | 26/26 migrations | [Neon migrations](db/migrations/) contain 26 numbered SQL files |
+| Dedicated enterprise Neon | 26/26 migrations | Same numbered migration stream |
+| Authentication D1 | 8/8 migrations | [D1 migrations](migrations/) contain eight numbered SQL files |
+| PostgreSQL isolation | RLS enabled and forced on 29 tables **per Neon database** | [Policy verifier](scripts/cutover/verify-rls.sql) checks 29 expected policies and both RLS flags |
+| Worker | Version 7 at 100% traffic, December 25, 2026, 11:05:44 UTC | [Configuration](cloudflare.config.ts) identifies the Worker. Source cannot establish traffic or deployment time. |
+
+The operator reported successful acceptance of Company A's invitation by a Company B
+administrator and independent confirmation of the resulting member role. The original
+Company B connection retained its company. The company list showed both memberships.
+After selecting Company A, the user accessed its sales as a member in Claude. The
+screenshots below cover the resulting operations. They do not capture every OAuth step
+in both clients or independently identify the physical Neon destination.
+
+### Client evidence index
+
+All links point to sanitized submission copies. Company labels describe the authorization
+used for each capture. Some screenshots show only the result or a client-generated summary.
+
+| Observation | Evidence |
+|---|---|
+| ChatGPT reported Company B as active and Company A targeting unavailable. The control returned Company B's empty result. | [ChatGPT summary](chatgpt.png) · [Control JSON](evidence/chatgpt-targeting-control.png) |
+| ChatGPT returned different aggregates for populated A and empty B. | [A sales](evidence/chatgpt-company-a-sales.png) · [B sales](evidence/chatgpt-company-b-sales.png) |
+| Claude showed Company A member sales access and a separate Company B scoped response. | [A member sales](evidence/claude-company-a-member-sales.png) · [B sales](evidence/claude-company-b-sales.png) |
+| Claude initially marked enforcement inconclusive. The later comparison matched all three A rows against a user-supplied baseline and found no C probe. This supports observable isolation for that query. | [Targeting restriction](evidence/claude-targeting-restriction.png) · [Baseline comparison](claude.png) |
+| The city breakdown showed three rows for A, zero for B and the enterprise probe for C. | [A breakdown](evidence/company-a-city-breakdown.png) · [B breakdown](evidence/company-b-city-breakdown.png) · [C probe](evidence/company-c-enterprise-result.png) |
+| An administrator set Company A's threshold to `1000.00` and retrieved that value. | [Update](evidence/admin-settings-update.png) · [Read-back](evidence/admin-settings-readback.png) |
+| A member submitted an allowed input shape. The server reported an admin-required 403-style tool error. The capture does not independently establish the HTTP transport status. | [Member request](evidence/member-settings-request.png) · [Role rejection](evidence/member-settings-rejected-403.png) |
+| A subsequent member read matched all four baseline fields. The attempted threshold was already `0.00`, so the unchanged value alone cannot establish whether a write occurred. The intervening restoration from `1000.00` was not captured. | [Member read-back](evidence/member-settings-readback.png) |
 
 ## I. Cross-tenant threat model
 
 | # | Threat | Mitigation | Test |
 |---|---|---|---|
-| 1 | Forged organization ID in tool input | No tool accepts org/user IDs; strict schemas | Call a tool with `org_id` and prove it is rejected/ignored |
+| 1 | Forged organization ID in tool input | Schemas reject or discard unknown identity fields | Call a tool with `org_id` and prove it is rejected/ignored |
 | 2 | Stale membership (removed user) | Membership re-read from D1 every request | Remove a member, call again, expect refusal |
 | 3 | Role escalation (demoted admin) | Role read from D1, admin check at use | Demote, call an admin tool, expect 403 |
 | 4 | Wrong database routing | Registry + binding allowlist, server-side | An org cannot name a binding; an enterprise org only reaches its own database |
@@ -418,13 +673,15 @@ returns a clear 403-style error to members, and takes no `org_id` or actor `user
 | 8 | Missing tenant context | `assertTenantContext` + RLS NULL yields no rows | A query without tenant context sees nothing |
 | 9 | Migration drift | Per-database migration runner + parity check | Every tenant database has the same applied set |
 | 10 | Dedicated database provisioning error | Registry row inserted last, after verification | An unregistered database is unreachable |
+| 11 | Cross-site submissions or replay | Origin checks, session-bound CSRF and single-use selections | Reject invalid proofs and replayed submissions |
+| 12 | Redirect blocked by CSP or untrusted destination admitted | Match the registered callback and serialize a constrained CSP source | Exercise fresh and cached browser callbacks and reject unregistered destinations |
 
 ---
 
 ## J. Implementation and testing sequence
 
-This table is the plan. The status table at the top of this document records what actually exists;
-phases below it are not claims of completion.
+This is the original implementation sequence. The release record above identifies which
+checks ran locally and which outcomes were observed in deployed clients.
 
 | Phase | Work | Acceptance criteria |
 |---|---|---|
@@ -436,7 +693,7 @@ phases below it are not claims of completion.
 | 5 | Company settings tools + KV cache | Admin/member tests; cache isolation and invalidation |
 | 6 | Member tools (invite/remove) | Admin-only tests; removed member refused on the next call |
 | 7 | Optional per-company SSO | Documented behavior with two companies |
-| 8 | `test/tenancy/` cross-tenant suite + record results here | All denials pass; a planted bug (WHERE removed) makes it fail |
+| 8 | `test/tenancy/` cross-tenant suite + record results here | All denials pass; RLS blocks foreign rows even with WHERE removed |
 | 9 | Deploy and test in Claude and ChatGPT | Screenshots for two companies and a refused cross-company request |
 
 Required test groups: shared-tier, dedicated-tier, cross-tenant denial, membership/role,
@@ -462,21 +719,13 @@ with only a name fails deployment.
 
 ---
 
-## L. Platform validation questions (flagged, not assumed)
+## L. Platform validation and remaining limits
 
-| # | Question | Status |
-|---|---|---|
-| 1 | Does the Workers runtime support dynamic Hyperdrive routing (`env[bindingName]`)? | **Not relied on.** The router uses an explicit static `switch` with literal binding access, so dynamic lookup does not need to be supported. |
-| 2 | Does the Free plan allow the required number of D1 and Hyperdrive resources (one shared + at least one dedicated Hyperdrive, one D1 auth database, KV)? | **NOT VERIFIED** — check current limits before phase 4 |
-| 3 | How will the dedicated Neon database, its role and its Hyperdrive configuration be provisioned securely? | **NOT VERIFIED** — needs a reviewed operator procedure |
-| 4 | How will Better Auth organization membership/roles be synchronized with the tenant registry? | **NOT VERIFIED** — needs a reconciliation design |
-| 5 | Can the migration runner safely manage every shared and dedicated database (locking, ordering, partial failure)? | **NOT VERIFIED** — needs a design and tests |
-
-Enterprise routing is implemented in source: `src/tenant-router.ts` selects exactly three
-declared slots (`HYPERDRIVE_ENT_1`, `HYPERDRIVE_ENT_2`, `HYPERDRIVE_ENT_3`) with a literal
-`switch`, and `cloudflare.config.ts` declares each slot only when its ID is supplied. This is
-source and local-test evidence only. No enterprise Neon database, Hyperdrive configuration or
-live RLS result exists yet, so it is not production evidence.
-
-No platform capability is assumed in this document. Each open question is resolved by a separate,
-authorized phase with evidence recorded here.
+| Area | Evidence and remaining limits |
+|---|---|
+| Implemented routing | Static cases support one shared binding and up to three dedicated slots. Unconfigured slots fail closed. Current account quotas and future capacity remain unverified. |
+| Historical deployment | The operator reported shared and dedicated migrations and policy checks. File counts alone cannot verify the production ledgers, database identities or role grants. |
+| Client observations | Separate datasets and role errors are visible. Confirm physical routing from trusted binding and database identity records before attributing a particular query to a particular database. |
+| Organization lifecycle | Eligibility requires current D1 membership and an active registry entry. Operators still reconcile organization and registry changes and provision dedicated destinations before activation. |
+| Migration safety | The [all-tenant runner](scripts/lib/all-tenant-migrations.ts) preflights target identities and drift before applying migrations with per-database locking and ledgers. [Runner tests](test/scripts/all-tenant-migrations.test.ts) cover partial failure. Databases do not commit as a unit. If a later target fails, reconcile each ledger and restore parity before releasing traffic. |
+| Write and cache limits | D1 authorization can change after the final check and before Neon commits. KV invalidation and concurrent cache fills can leave stale reads. Section H describes the safeguards and recovery limits. |

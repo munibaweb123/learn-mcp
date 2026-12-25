@@ -239,8 +239,7 @@ describeDatabase("0015 order items and dispositions against the Neon test branch
     ]);
     expect(await primaryKeyColumns("sales", "order_items")).toEqual([
       "org_id",
-      "order_id",
-      "source_line_id",
+      "order_item_id", // 0018 replaced the original composite key.
     ]);
     expect(await primaryKeyColumns("sales", "unallocated_order_lines")).toEqual([
       "org_id",
@@ -712,6 +711,7 @@ describeDatabase("0015 order items and dispositions against the Neon test branch
 
   it("accepts a coordinated staging, 2NF, registry and child correction", async () => {
     await expectAcceptedWhenChecked(async () => {
+      await client.query("SELECT set_config('app.tenant_id', $1, true)", [demoNormalizedLine.org_id]);
       await client.query(
         `INSERT INTO staging.sales_line_products
            (org_id, line_id, product_index, product_name, product_category)

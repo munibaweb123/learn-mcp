@@ -67,9 +67,6 @@ function fakeTenants(overrides: Partial<TenantStore> = {}): TenantStore {
     async getOrganizationSettings() {
       return undefined;
     },
-    async updateOrganizationSettings() {
-      return { ok: false, reason: "not-found" } as const;
-    },
     async ensurePersonalCompany() {
       return { ok: true, organizationId: "org-1" };
     },
@@ -132,7 +129,15 @@ function makeHandler(
   };
   const handler = createMcpHandler(
     (ctx) =>
-      createServer({ auth: ctx.authInfo, tenants: tenantStore, cache, sales: runner }),
+      createServer({ auth: ctx.authInfo, tenants: tenantStore, cache, sales: runner,
+        settings: {
+          async get(id) {
+            const row = await tenantStore.getOrganizationSettings(id);
+            return row && { fiscalYearStart: "01-01", salesThreshold: "0.00", ...row };
+          },
+          async update() { throw new Error("Unexpected update"); },
+        },
+      }),
     { route: "/mcp" },
   );
   return { handler, sales };
@@ -417,7 +422,26 @@ describe("sales MCP handlers", () => {
   });
 
   describe("get_company_settings", () => {
-    const settings = { currency: "PKR", timezone: "Asia/Karachi" };
+    const settings = { fiscalYearStart: "01-01", salesThreshold: "0.00", currency: "PKR", timezone: "Asia/Karachi" };
+
+    it("serves a validated KV hit without reading Neon", async () => {
+      const get = vi.fn(async () => settings);
+      const read = vi.fn(async () => undefined);
+      const { handler } = makeHandler(fakeSales(), fakeTenants({ getOrganizationSettings: read }), fakeCache({ get }));
+      const body = await post(handler, "tools/call", { name: "get_company_settings", arguments: {} }, memberAuth);
+      expect(body.result?.structuredContent).toEqual(settings);
+      expect(get).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-1" }));
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("reads Neon and attempts population on miss or KV outage %s", async unavailable => {
+      const get = async () => { if (unavailable) throw Error(); return undefined; };
+      const set = vi.fn(async () => { if (unavailable) throw Error(); });
+      const { handler } = makeHandler(fakeSales(), fakeTenants({ getOrganizationSettings: async () => settings }), fakeCache({ get, set }));
+      const body = await post(handler, "tools/call", { name: "get_company_settings", arguments: {} }, memberAuth);
+      expect(body.result?.structuredContent).toEqual(settings);
+      expect(set).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-1" }), settings);
+    });
 
     it("lets an authenticated member read their own company's settings", async () => {
       const getSettings = vi.fn(async () => settings);
@@ -449,24 +473,14 @@ describe("sales MCP handlers", () => {
       expect(Object.keys(tool?.inputSchema?.properties ?? {})).toEqual([]);
     });
 
-    it("ignores caller-supplied organization and user arguments", async () => {
+    it("rejects caller-supplied organization and user arguments", async () => {
       const getSettings = vi.fn(async () => settings);
-      const { handler } = makeHandler(
-        fakeSales(),
-        fakeTenants({ getOrganizationSettings: getSettings }),
-      );
-
-      await post(
-        handler,
-        "tools/call",
-        {
-          name: "get_company_settings",
-          arguments: { orgId: "org-2", userId: "user-2" },
-        },
-        memberAuth,
-      );
-
-      expect(getSettings).toHaveBeenCalledWith("org-1");
+      const { handler } = makeHandler(fakeSales(), fakeTenants({ getOrganizationSettings: getSettings }));
+      const body = await post(handler, "tools/call", {
+        name: "get_company_settings", arguments: { orgId: "org-2", userId: "user-2" },
+      }, memberAuth);
+      expect(body.result?.isError).toBe(true);
+      expect(getSettings).not.toHaveBeenCalled();
       expect(getSettings).not.toHaveBeenCalledWith("org-2");
     });
 
@@ -716,7 +730,7 @@ describe("sales MCP handlers", () => {
       return post(
         handler,
         "tools/call",
-        { name: "remove_member", arguments: { userId: "user-2" } },
+        { name: "remove_member", arguments: { membershipRef: "member-2" } },
         authInfo,
       );
     }
@@ -730,7 +744,7 @@ describe("sales MCP handlers", () => {
       expect(body.result?.structuredContent).toEqual({
         removed: { userId: "user-2", email: "member@example.test", role: "member" },
       });
-      expect(findMemberRows).toHaveBeenCalledWith("org-1", "user-2");
+      expect(findMemberRows).toHaveBeenCalledWith("org-1", "member-2");
       expect(removeMember).toHaveBeenCalledWith({
         memberId: "member-2",
         organizationId: "org-1",
@@ -809,7 +823,7 @@ describe("sales MCP handlers", () => {
         {
           name: "remove_member",
           arguments: {
-            userId: "user-2",
+            membershipRef: "member-2",
             actorMembershipId: "member-9",
             actorRoleSnapshot: "owner",
           },
@@ -822,13 +836,21 @@ describe("sales MCP handlers", () => {
       expect(removeMember).not.toHaveBeenCalled();
     });
 
+    it("rejects the former userId argument before lookup", async () => {
+      const { handler, findMemberRows } = setup();
+      const body = await post(handler, "tools/call",
+        { name: "remove_member", arguments: { userId: "user-2" } }, auth);
+      expect(body.result?.isError === true || body.error !== undefined).toBe(true);
+      expect(findMemberRows).not.toHaveBeenCalled();
+    });
+
     it("refuses self-removal", async () => {
       const { handler, findMemberRows } = setup();
 
       const body = await post(
         handler,
         "tools/call",
-        { name: "remove_member", arguments: { userId: "user-1" } },
+        { name: "remove_member", arguments: { membershipRef: "member-1" } },
         auth,
       );
 
@@ -845,7 +867,7 @@ describe("sales MCP handlers", () => {
         "tools/call",
         {
           name: "remove_member",
-          arguments: { userId: "user-2", orgId: "org-2", actorUserId: "user-9" },
+          arguments: { membershipRef: "member-2", orgId: "org-2", actorUserId: "user-9" },
         },
         auth,
       );
@@ -924,7 +946,7 @@ describe("sales MCP handlers", () => {
       const body = await call(handler);
 
       expect(body.result?.isError).toBe(true);
-      expect(body.result?.content?.[0]?.text).toContain("No member with that user ID");
+      expect(body.result?.content?.[0]?.text).toContain("No member with that reference");
     });
 
     it("turns lookup and delete failures into recoverable errors without leaking them", async () => {
