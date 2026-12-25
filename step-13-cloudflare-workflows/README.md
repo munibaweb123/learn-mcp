@@ -17,6 +17,10 @@ This bootcamp is the hands-on companion to [The AI Agent Factory](https://agentf
 - [20.14 How does a program sign in with no person?](https://agentfactory.panaversity.org/building-ai-workers/mcp-apps/machines-with-no-person/). Long work that a client checks on later, which this step builds by hand and step 14 makes standard.
 - *Optional:* [17.3 What should a tool say when it fails?](https://agentfactory.panaversity.org/building-ai-workers/connectors-and-mcp/errors-that-say-what-to-do-next/). Reporting a failed run so the model knows what to do.
 
+**Optional reading.** Not required, and it adds nothing to the submission checklist:
+
+- [Workflows and events of a travel agency](https://github.com/milenvk/agentic-eda/blob/main/design/02_workflows_and_events.adoc) (Milen Kovachev's design for his O'Reilly early release *Event-Driven Agentic Architecture*; the chapters that build these two workflows are not written yet, and the code is Python on Kafka). Read W4, a manager's approval that escalates after 48 hours, and W5, a compensation saga that repairs a confirmed trip when the hotel sells out. Then ask yourself which steps of your own job would need an undo, and who would decide it.
+
 **Official docs.** Keep these open while you build:
 
 - [Cloudflare Workflows](https://developers.cloudflare.com/workflows/). Steps, retries, sleeping and waiting for events.

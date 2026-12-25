@@ -15,6 +15,10 @@ This bootcamp is the hands-on companion to [The AI Agent Factory](https://agentf
 - [17.6 How do you trust a connector an agent wrote?](https://agentfactory.panaversity.org/building-ai-workers/connectors-and-mcp/specify-generate-verify/). Testing what the agent built.
 - [20.16 How do today's products do this?, "How to show your connector's screen in your app"](https://agentfactory.panaversity.org/building-ai-workers/mcp-apps/how-todays-tools-realize-it/#how-to-show-your-connectors-screen-in-your-app) and [MCP Apps field guide F1, Testing a page](https://agentfactory.panaversity.org/building-ai-workers/mcp-apps/field-guide-mcp-apps/#f1-testing-a-page). What Claude and ChatGPT support today, and how to connect and test in each, step by step.
 
+**Optional reading.** Not required, and it adds nothing to the submission checklist:
+
+- [The AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook) (Louis Claxton, Anthropic, August 2026; one vendor's view of its own products, not a study), its **Deploy** and **Maintain** sections. Its rule for releases is "The agent does everything up to the production gate and nothing past it": Claude can review a pull request against a written policy and run steps in CI, but a named person approves the production deploy. That is the gate you build in this step, where CI runs the checks and staging comes first, and you decide when production changes. The **Maintain** section turns each incident into a new plan and a new eval. A bad release you roll back in this step is the kind of event it means. The article doesn't change what you build.
+
 **Official docs.** Keep these open while you build:
 
 - [Cloudflare CLI: modes](https://developers.cloudflare.com/cf/projects/#modes). Separate dev, staging and production from one `cloudflare.config.ts`, selected with `--mode`.
@@ -51,7 +55,7 @@ A server that works on your laptop isn't done. This step covers what it takes to
 
 ## What you will build
 
-A production deployment of the sales server on a custom domain, staging and production environments, a CI/CD pipeline that tests before it deploys, a release checklist with rollback steps, and a cross-client test plan.
+A production deployment of the sales server on a custom domain, staging and production environments, a CI/CD pipeline that tests before it deploys, a release checklist with rollback steps, and a cross-client test plan. Two working files guide the work: `plan.md`, the production plan you approve before Claude changes anything, and `REVIEW.md`, the rules you approve for reviewing each release. They carry no marks of their own, but keep them in the step folder.
 
 ## Key concepts
 
@@ -89,7 +93,7 @@ Copy my step-17 code into step-18-deploy-and-test/ and set it up as a new step b
 **2. Plan the production setup.**
 
 ```text
-Plan a production setup for this server on Cloudflare: separate dev, staging and production environments, custom domain (declared under domains in cloudflare.config.ts, so cf deploy attaches it), secrets, separate D1 and Neon databases per environment, and the Durable Object, Queues and Workflow from steps 11 to 13 bound in each environment.
+Plan a production setup for this server on Cloudflare: separate dev, staging and production environments, custom domain (declared under domains in cloudflare.config.ts, so cf deploy attaches it), secrets, separate D1 and Neon databases per environment, and the Durable Object, Queues and Workflow from steps 11 to 13 bound in each environment. Write the plan to step-18-deploy-and-test/plan.md, and wait for me to read and approve it before you change anything.
 ```
 
 **3. Configure environments.**
@@ -113,7 +117,7 @@ Write a manual test plan as a markdown checklist covering every tool and widget 
 **6. Prepare the release.**
 
 ```text
-Create a release checklist covering versioning, changelog, gradual rollout, rollback and what to watch in the logs and traces after each release. Then do a practice rollback.
+Create a release checklist covering versioning, changelog, gradual rollout, rollback and what to watch in the logs and traces after each release. Add a release gate from docs/agentic-app-verification.md: before production, rerun the oracle comparison and the browser check on staging and update VERIFICATION.md for the commit being released. Also draft step-18-deploy-and-test/REVIEW.md, the rules every release is reviewed against before I approve production: it does what the approved plan says, with no change outside it; tenant isolation, permissions and secrets; the rules in ARCHITECTURE.md; tool schemas, descriptions and annotations; and VERIFICATION.md matching the commit being released. Mark each finding blocking, important or minor. Wait for me to approve REVIEW.md, then use it to review this release. Don't deploy to production while any blocking finding or required check is unresolved. If the work has to depart from the approved plan, explain why and wait for me to approve the revised plan. After each fix, rerun the affected checks and update the release evidence. Then do a practice rollback.
 ```
 
 ## Testing targets
@@ -276,6 +280,7 @@ Submit through your **fork**, following [SUBMITTING.md](../SUBMITTING.md). ⛔ D
 - [ ] No secrets are committed (`.dev.vars.example` only)
 - [ ] The server is deployed to your own Cloudflare account and the `/mcp` URL works
 - [ ] Tenant isolation: the cross-tenant suite passes against staging before each production release, and no tenant data or settings are shared between environments
+- [ ] `VERIFICATION.md` is updated for the commit you released, with the oracle comparison and the browser check rerun on staging ([Agentic Application Verification](../docs/agentic-app-verification.md))
 - [ ] It works in claude.ai or Claude Desktop
 - [ ] It works in ChatGPT (custom MCP server)
 - [ ] Project defence recorded (up to five minutes: it works, one tool end to end, one tenant-isolation decision, one change you made; see [SUBMITTING.md](../SUBMITTING.md#10-defend-your-project)) and its link added to this step's NOTES.md

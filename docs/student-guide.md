@@ -173,7 +173,7 @@ The top row is set up once, in class 1. The bottom row repeats for every step, a
 1. **Fork the bootcamp.** Signed in to GitHub, open [panaversity/learn-mcp](https://github.com/panaversity/learn-mcp), click **Fork**, keep your own account as the owner and the name `learn-mcp`, and click **Create fork**.
 2. **Clone your fork to your computer.** In GitHub Desktop, choose **File → Clone Repository**, pick `<your-username>/learn-mcp` (yours, not panaversity's), and click **Clone**. If asked how you'll use the fork, choose **For my own purposes**.
 3. **Create a Claude project on that folder.** In Claude Desktop, create a project, add your local `learn-mcp` folder (the repo root) and your GitHub fork, and write the project instructions: *Work in my local clone of learn-mcp. Read AGENTS.md first. Never commit or push: I review, commit and push in GitHub Desktop.*
-4. **Add the bootcamp's skills to your Claude account,** because project threads don't load a repo's skills: install Anthropic's `mcp-server-dev` plugin under **Customize → Plugins**, or upload the skills under **Customize → Skills** ([Built-in skills](../README.md#built-in-skills)).
+4. **Add the bootcamp's skills to your Claude account,** so that you have them in every chat and thread, not only where Claude loads them from the repo: install Anthropic's `mcp-server-dev` plugin under **Customize → Plugins**, or upload the skills under **Customize → Skills** ([Built-in skills](../README.md#built-in-skills)).
 5. **Give Claude the least access it needs.** Let routine commands (`npm install`, `npm test`, `npm run dev`) run, and approve anything else yourself. Always refuse a `git push`, and any `cf deploy` or `cf workers secrets` command (or the older `wrangler deploy`) the step's prompt didn't ask for. Use Cloudflare, Neon and Stripe accounts made for the bootcamp.
 
 **Then, for every step:**
@@ -536,7 +536,7 @@ Each class below is a short entry: its steps, its job, what happens in class and
 
 **In class:** Step 17: instructions 1 to 4 and 6. Step 18: instructions 1 to 3; an AI-free challenge and a defence rehearsal.
 
-**At home:** Step 17: instructions 5 to 7 and the manual eval pass. Step 18: instructions 4 to 6, a second AI's review, **defence 5**.
+**At home:** Step 17: instructions 5 to 8 and the manual eval pass. Step 18: instructions 4 to 6, a second AI's review, **defence 5**.
 
 **Submit after this class:** Milestone 5, through the [form](https://forms.gle/u1m8F7UjDJxk3J9M6) (in a class only; on your own or in the hackathon you submit once, at the end).
 

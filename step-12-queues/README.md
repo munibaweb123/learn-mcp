@@ -18,6 +18,10 @@ This bootcamp is the hands-on companion to [The AI Agent Factory](https://agentf
 - [19.6 How do you change tables that are in use?](https://agentfactory.panaversity.org/building-ai-workers/business-data-and-retrieval/changing-the-tables-safely/). Applying each change once, which is the same idea as an idempotent consumer.
 - [14.8 Async and await](https://agentfactory.panaversity.org/building-ai-workers/structuring-programs/async-and-await/). Work that finishes after the reply.
 
+**Optional reading.** Not required, and it adds nothing to the submission checklist:
+
+- [Event-Driven Agentic Architecture](https://www.oreilly.com/library/view/event-driven-agentic-architecture/0642572422523/) (Milen Kovachev, O'Reilly early release with chapters 1 and 2 so far; one author's view, and the O'Reilly book needs a subscription). Why direct calls between agents lose work, when putting a queue between them is worth the extra parts, event contracts, and correlation and causation ids. Its free [companion code](https://github.com/milenvk/agentic-eda) is in Python on Kafka, not this bootcamp's stack, but it shows the ideas this step builds: a contract checked where a message comes in, and a consumer that handles the same message twice without doing the work twice.
+
 **Official docs.** Keep these open while you build:
 
 - [Cloudflare Queues](https://developers.cloudflare.com/queues/). Producers, consumers, batching, retries and dead-letter queues.

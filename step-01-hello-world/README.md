@@ -16,6 +16,10 @@ This bootcamp is the hands-on companion to [The AI Agent Factory](https://agentf
 - [Field guide F1, Cloudflare from zero](https://agentfactory.panaversity.org/building-ai-workers/connectors-and-mcp/field-guide-connectors/#f1-cloudflare-from-zero-and-running-the-servers-on-your-computer). What a Worker is and how to run one locally.
 - [Field guide F2, The MCP Inspector](https://agentfactory.panaversity.org/building-ai-workers/connectors-and-mcp/field-guide-connectors/#f2-the-mcp-inspector). Test the server before connecting a client.
 
+**Optional reading.** Not required, and it adds nothing to the submission checklist:
+
+- [The AI-native SDLC playbook](https://claude.com/resources/articles/the-ai-native-sdlc-playbook) (Louis Claxton, Anthropic, August 2026; one vendor's view of its own products, not a study). It describes six stages, from plan to maintain, each ending in a file people review. Read its **Build** section now: ask Claude for a plan before it writes code, keep a short `CLAUDE.md` ("When Claude makes a mistake twice, the correction goes into CLAUDE.md"), and remember that skills are advice, so a rule that must always hold needs a check that blocks. Your fork already has a `CLAUDE.md` and skills in `.claude/skills/`, and step 17 adds the check that blocks. One difference: the playbook lets Claude work with fewer approvals, but here you approve each command and commit by hand in GitHub Desktop. The article doesn't change what you build.
+
 **Official docs.** Keep these open while you build:
 
 - [MCP specification (2026-07-28)](https://modelcontextprotocol.io/specification/2026-07-28). The protocol itself: hosts, clients, servers and messages.
